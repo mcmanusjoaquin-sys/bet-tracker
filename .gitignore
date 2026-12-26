@@ -225,3 +225,4 @@ __marimo__/
 # Local bet data
 /bets.db
 /bets.db-journal
+/bets.csv

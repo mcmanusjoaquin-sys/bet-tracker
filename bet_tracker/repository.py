@@ -23,9 +23,16 @@ CREATE TABLE IF NOT EXISTS bets (
     timestamp     TEXT NOT NULL,
     result        TEXT NOT NULL DEFAULT 'pending'
                   CHECK (result IN ('pending', 'won', 'lost', 'push')),
-    closing_odds  INTEGER
+    closing_odds  INTEGER,
+    archived      INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
 )
 """
+
+# Columns added since the first version, for upgrading older databases.
+ADDED_COLUMNS = {
+    "closing_odds": "INTEGER",
+    "archived": "INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))",
+}
 
 
 class BetRepository:
@@ -39,8 +46,9 @@ class BetRepository:
     def _migrate(conn: sqlite3.Connection) -> None:
         """Add columns missing from databases made by earlier versions."""
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(bets)")}
-        if "closing_odds" not in columns:
-            conn.execute("ALTER TABLE bets ADD COLUMN closing_odds INTEGER")
+        for name, definition in ADDED_COLUMNS.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE bets ADD COLUMN {name} {definition}")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
@@ -62,6 +70,7 @@ class BetRepository:
             bet.timestamp.isoformat(),
             bet.result.value,
             bet.closing_odds,
+            int(bet.archived),
         )
 
     def add(self, bet: Bet) -> int:
@@ -71,8 +80,8 @@ class BetRepository:
                 """
                 INSERT INTO bets (sport, league, event, pick, book, line,
                                   american_odds, stake, timestamp, result,
-                                  closing_odds)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  closing_odds, archived)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._values(bet),
             )
@@ -117,10 +126,18 @@ class BetRepository:
                 UPDATE bets
                 SET sport = ?, league = ?, event = ?, pick = ?, book = ?, line = ?,
                     american_odds = ?, stake = ?, timestamp = ?, result = ?,
-                    closing_odds = ?
+                    closing_odds = ?, archived = ?
                 WHERE id = ?
                 """,
                 (*self._values(bet), bet.id),
+            )
+        return cursor.rowcount == 1
+
+    def set_archived(self, bet_id: int, archived: bool) -> bool:
+        """Archive or unarchive a bet; return False if not found."""
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE bets SET archived = ? WHERE id = ?", (int(archived), bet_id)
             )
         return cursor.rowcount == 1
 
@@ -131,7 +148,7 @@ class BetRepository:
         return cursor.rowcount == 1
 
     def list_all(self) -> list[Bet]:
-        """Return every bet, oldest first."""
+        """Return every bet, archived ones included, oldest first."""
         with closing(self._connect()) as conn:
             # datetime() normalises UTC offsets so mixed timezones sort correctly.
             rows = conn.execute("SELECT * FROM bets ORDER BY datetime(timestamp), id")

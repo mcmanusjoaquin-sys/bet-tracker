@@ -1,3 +1,5 @@
+import csv
+import io
 import re
 from decimal import Decimal
 
@@ -308,3 +310,63 @@ def test_edit_and_delete_reject_other_sites(client, repository, make_bet):
     delete = client.post("/bets/1/delete", headers=evil)
     assert (edit.status_code, delete.status_code) == (403, 403)
     assert repository.list_all() == [make_bet(id=1)]
+
+
+def test_archive_and_unarchive(client, bets, repository):
+    response = client.post("/bets/1/archive?book=DraftKings")
+    assert response.status_code == 303
+    assert response.location == "/?book=DraftKings"
+    assert repository.get(1).archived is True
+    assert "Archived bet #1." in client.get("/").text
+
+    response = client.post("/bets/1/unarchive?show=archived")
+    assert response.location == "/?show=archived"
+    assert repository.get(1).archived is False
+
+
+@pytest.mark.parametrize("action", ["archive", "unarchive"])
+def test_archive_protections(client, bets, repository, action):
+    url = f"/bets/1/{action}"
+    evil = {"Origin": "https://evil.example"}
+    before = repository.list_all()
+    assert client.get(url).status_code == 405
+    assert client.post(url, headers=evil).status_code == 403
+    assert client.post(f"/bets/99/{action}").status_code == 404
+    assert repository.list_all() == before
+
+
+@pytest.mark.parametrize(
+    ("query", "expected", "record"),
+    [
+        ("", ["Pick C", "Pick B"], "0-1-0"),
+        ("show=active", ["Pick C", "Pick B"], "0-1-0"),
+        ("show=bogus", ["Pick C", "Pick B"], "0-1-0"),
+        ("show=archived", ["Pick A"], "1-0-0"),
+        ("show=all", ["Pick C", "Pick B", "Pick A"], "1-1-0"),
+        ("show=all&result=won", ["Pick A"], "1-0-0"),
+        ("result=won", [], "0-0-0"),
+    ],
+)
+def test_show_filter(client, bets, repository, query, expected, record):
+    repository.set_archived(1, True)
+    html = client.get(f"/?{query}").text
+    assert picks(html) == expected
+    assert cards(html)["Record (W-L-P)"] == record
+    # The export matches the dashboard, but oldest first.
+    rows = csv.DictReader(io.StringIO(client.get(f"/bets.csv?{query}").text))
+    assert [row["pick"] for row in rows] == expected[::-1]
+
+
+def test_edit_keeps_bet_archived(client, repository, make_bet):
+    repository.add(make_bet(archived=True))
+    client.post("/bets/1/edit", data=EDIT_FORM)
+    assert repository.get(1) == make_bet(id=1, archived=True, **VALID_FORM)
+
+
+def test_export_download(client, bets):
+    response = client.get("/bets.csv")
+    assert response.status_code == 200
+    assert response.content_type == "text/csv; charset=utf-8"
+    assert response.headers["Content-Disposition"] == 'attachment; filename="bets.csv"'
+    html = client.get("/?sport=Baseball&show=all").text
+    assert 'href="/bets.csv?sport=Baseball&amp;show=all"' in html

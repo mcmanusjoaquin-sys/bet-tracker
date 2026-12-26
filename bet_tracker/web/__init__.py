@@ -5,8 +5,18 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from flask import Flask, abort, flash, redirect, render_template, request, url_for
+from flask import (
+    Flask,
+    Response,
+    abort,
+    flash,
+    redirect,
+    render_template,
+    request,
+    url_for,
+)
 
+from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
 from bet_tracker.models import (
     Bet,
@@ -84,7 +94,9 @@ def parse_bet_form(
 
     Pass the current bet when editing one.
     """
-    values, errors = {"id": current.id if current else None}, {}
+    values, errors = {}, {}
+    if current:
+        values = {"id": current.id, "archived": current.archived}
     fields = edit_fields(current) if current else BET_FIELDS
     for name, (label, parse) in fields.items():
         try:
@@ -115,16 +127,32 @@ def distinct(values: Iterable[str]) -> list[str]:
     return sorted({value.casefold(): value for value in values}.values(), key=str.casefold)
 
 
+# The "show" filter's options -> filter_bets' archived argument
+SHOW_OPTIONS = {"active": False, "archived": True, "all": None}
+
+
 def active_filters() -> dict[str, str]:
-    """Return the filters set in the query string."""
+    """Return the filters set in the query string, leaving out defaults."""
     filters = {
         name: value
-        for name in ("sport", "book", "result")
+        for name in ("sport", "book", "result", "show")
         if (value := request.args.get(name, "").strip())
     }
     if filters.get("result") not in list(Result):
         filters.pop("result", None)
+    if filters.get("show") not in ("archived", "all"):
+        filters.pop("show", None)
     return filters
+
+
+def apply_filters(bets: Iterable[Bet], filters: Mapping[str, str]) -> list[Bet]:
+    return filter_bets(
+        bets,
+        sport=filters.get("sport"),
+        book=filters.get("book"),
+        result=Result(filters["result"]) if "result" in filters else None,
+        archived=SHOW_OPTIONS[filters.get("show", "active")],
+    )
 
 
 def create_app(repository: BetRepository) -> Flask:
@@ -141,12 +169,7 @@ def create_app(repository: BetRepository) -> Flask:
     def dashboard(status: int = 200, **context) -> tuple[str, int]:
         filters = active_filters()
         all_bets = repository.list_all()
-        bets = filter_bets(
-            all_bets,
-            sport=filters.get("sport"),
-            book=filters.get("book"),
-            result=Result(filters["result"]) if "result" in filters else None,
-        )
+        bets = apply_filters(all_bets, filters)
         page = render_template(
             "index.html",
             bets=bets[::-1],
@@ -156,6 +179,7 @@ def create_app(repository: BetRepository) -> Flask:
             sports=distinct(bet.sport for bet in all_bets),
             books=distinct(bet.book for bet in all_bets),
             results=list(Result),
+            show_options=list(SHOW_OPTIONS),
             **{"form": {}, "errors": {}, "row_error": None} | context,
         )
         return page, status
@@ -178,6 +202,12 @@ def create_app(repository: BetRepository) -> Flask:
     @app.get("/")
     def index():
         return dashboard()
+
+    @app.get("/bets.csv")
+    def export_csv():
+        bets = apply_filters(repository.list_all(), active_filters())
+        headers = {"Content-Disposition": 'attachment; filename="bets.csv"'}
+        return Response(to_csv(bets), mimetype="text/csv", headers=headers)
 
     @app.post("/bets")
     def add_bet():
@@ -225,6 +255,14 @@ def create_app(repository: BetRepository) -> Flask:
             results=list(Result),
         )
         return page, 400 if errors else 200
+
+    @app.post("/bets/<int:bet_id>/archive", defaults={"archived": True})
+    @app.post("/bets/<int:bet_id>/unarchive", defaults={"archived": False})
+    def set_archived(bet_id: int, archived: bool):
+        if not repository.set_archived(bet_id, archived):
+            abort(404)
+        flash(f"{'Archived' if archived else 'Unarchived'} bet #{bet_id}.")
+        return redirect(url_for("index", **active_filters()), 303)
 
     @app.post("/bets/<int:bet_id>/delete")
     def delete_bet(bet_id: int):

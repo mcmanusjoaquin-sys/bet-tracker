@@ -3,9 +3,12 @@
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import wraps
+from pathlib import Path
 
 import click
 
+from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
 from bet_tracker.models import (
     Bet,
@@ -88,6 +91,7 @@ def prompt_bet(current: Bet | None = None) -> Bet:
     )
     if current:
         bet.id = current.id
+        bet.archived = current.archived
         closing = current.closing_odds
         bet.closing_odds = ask(
             "Closing odds ('none' to clear)",
@@ -97,7 +101,28 @@ def prompt_bet(current: Bet | None = None) -> Bet:
     return bet
 
 
-def format_table(bets: list[Bet]) -> str:
+def archive_options(command: Callable) -> Callable:
+    """Add the archive flags, passed on as filter_bets' archived argument."""
+
+    @wraps(command)
+    def wrapper(include_archived: bool, archived_only: bool, **kwargs) -> None:
+        if include_archived and archived_only:
+            raise click.UsageError(
+                "Use either --include-archived or --archived-only, not both."
+            )
+        archived = None if include_archived else archived_only
+        command(archived=archived, **kwargs)
+
+    for flag, text in (
+        ("--archived-only", "Only include archived bets."),
+        ("--include-archived", "Include archived bets as well as active ones."),
+    ):
+        wrapper = click.option(flag, is_flag=True, help=text)(wrapper)
+    return wrapper
+
+
+def format_table(bets: list[Bet], show_archived: bool = False) -> str:
+    headers = HEADERS + (("Archived",) if show_archived else ())
     rows = [
         (
             str(bet.id),
@@ -111,18 +136,19 @@ def format_table(bets: list[Bet]) -> str:
             bet.result.value,
             format_percent(clv(bet)),
         )
+        + (("yes" if bet.archived else "no",) if show_archived else ())
         for bet in bets
     ]
-    widths = [max(map(len, column)) for column in zip(HEADERS, *rows)]
+    widths = [max(map(len, column)) for column in zip(headers, *rows)]
 
     def render(cells: tuple[str, ...]) -> str:
         return "  ".join(
             cell.rjust(width) if header in RIGHT_ALIGNED else cell.ljust(width)
-            for header, cell, width in zip(HEADERS, cells, widths)
+            for header, cell, width in zip(headers, cells, widths)
         ).rstrip()
 
     divider = "  ".join("-" * width for width in widths)
-    return "\n".join([render(HEADERS), divider, *map(render, rows)])
+    return "\n".join([render(headers), divider, *map(render, rows)])
 
 
 def describe(bet: Bet) -> str:
@@ -131,6 +157,7 @@ def describe(bet: Bet) -> str:
         f"Bet #{bet.id}: {bet.timestamp:%Y-%m-%d} {bet.sport}, {bet.event}, "
         f"{bet.pick} at {bet.american_odds:+d} ({bet.book}), "
         f"${bet.stake:,.2f}, {bet.result.value}"
+        f"{', archived' if bet.archived else ''}"
     )
 
 
@@ -153,11 +180,15 @@ def add() -> None:
 
 
 @cli.command(name="list")
-def list_bets() -> None:
-    """Print all saved bets."""
+@archive_options
+def list_bets(archived: bool | None) -> None:
+    """Print saved bets, leaving out archived ones by default."""
     with open_repository() as repository:
-        bets = repository.list_all()
-    click.echo(format_table(bets) if bets else "No bets saved yet.")
+        all_bets = repository.list_all()
+    if bets := filter_bets(all_bets, archived=archived):
+        click.echo(format_table(bets, show_archived=archived is None))
+    else:
+        click.echo("No matching bets." if all_bets else "No bets saved yet.")
 
 
 @cli.command()
@@ -209,6 +240,27 @@ def edit(bet_id: int) -> None:
 
 @cli.command()
 @click.argument("bet_id", type=int)
+def archive(bet_id: int) -> None:
+    """Hide a bet from the default views without deleting it."""
+    set_archived(bet_id, True)
+
+
+@cli.command()
+@click.argument("bet_id", type=int)
+def unarchive(bet_id: int) -> None:
+    """Return an archived bet to the default views."""
+    set_archived(bet_id, False)
+
+
+def set_archived(bet_id: int, archived: bool) -> None:
+    with open_repository() as repository:
+        if not repository.set_archived(bet_id, archived):
+            raise not_found(bet_id)
+    click.echo(f"{'Archived' if archived else 'Unarchived'} bet #{bet_id}.")
+
+
+@cli.command()
+@click.argument("bet_id", type=int)
 @click.option("-y", "--yes", is_flag=True, help="Delete without asking.")
 def delete(bet_id: int, yes: bool) -> None:
     """Permanently delete a bet."""
@@ -227,11 +279,12 @@ def delete(bet_id: int, yes: bool) -> None:
 @cli.command()
 @click.option("--sport", help="Only include this sport (case-insensitive).")
 @click.option("--book", help="Only include this sportsbook (case-insensitive).")
-def stats(sport: str | None, book: str | None) -> None:
+@archive_options
+def stats(sport: str | None, book: str | None, archived: bool | None) -> None:
     """Print record, profit, ROI, and average CLV."""
     with open_repository() as repository:
         bets = repository.list_all()
-    bets = filter_bets(bets, sport=sport, book=book)
+    bets = filter_bets(bets, sport=sport, book=book, archived=archived)
     if not bets:
         click.echo("No matching bets.")
         return
@@ -255,6 +308,49 @@ def stats(sport: str | None, book: str | None) -> None:
     ]
     for label, value in rows:
         click.echo(f"{label:<17}{value}")
+
+
+@cli.command()
+@click.argument(
+    "output_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default="bets.csv",
+)
+@click.option("--sport", help="Only include this sport (case-insensitive).")
+@click.option("--book", help="Only include this sportsbook (case-insensitive).")
+@click.option(
+    "--result",
+    type=click.Choice([r.value for r in Result], case_sensitive=False),
+    help="Only include bets with this result.",
+)
+@archive_options
+def export(
+    output_path: Path,
+    sport: str | None,
+    book: str | None,
+    result: str | None,
+    archived: bool | None,
+) -> None:
+    """Write bets to a CSV file, replacing it if it exists.
+
+    OUTPUT_PATH defaults to bets.csv in the current folder.
+    """
+    with open_repository() as repository:
+        bets = filter_bets(
+            repository.list_all(),
+            sport=sport,
+            book=book,
+            result=Result(result) if result else None,
+            archived=archived,
+        )
+    if output_path.resolve() == repository.db_path.resolve():
+        raise click.ClickException("That is the bet database; choose another file.")
+    try:
+        output_path.write_text(to_csv(bets), encoding="utf-8", newline="")
+    except OSError as exc:
+        raise click.ClickException(f"Could not write {output_path}: {exc.strerror}")
+    noun = "bet" if len(bets) == 1 else "bets"
+    click.echo(f"Exported {len(bets)} {noun} to {output_path}.")
 
 
 @cli.command()

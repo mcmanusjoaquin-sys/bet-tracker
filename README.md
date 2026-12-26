@@ -16,10 +16,12 @@ Then:
 
 ```bash
 python -m bet_tracker add    # prompts for each field and saves the bet
-python -m bet_tracker list   # prints all saved bets, oldest first
+python -m bet_tracker list   # prints active bets, oldest first
 python -m bet_tracker settle 1 won --closing-odds -160
 python -m bet_tracker edit 1     # prompts for each field, keeping current values by default
 python -m bet_tracker delete 1   # asks for confirmation first
+python -m bet_tracker archive 1  # hides a bet; unarchive 1 brings it back
+python -m bet_tracker export     # writes bets.csv
 python -m bet_tracker stats --sport Baseball --book DraftKings
 python -m bet_tracker web    # serves the web UI at http://127.0.0.1:5000
 ```
@@ -37,12 +39,15 @@ python -m bet_tracker web
 Open <http://127.0.0.1:5000> in a browser, and press Ctrl+C in the terminal to stop the server. It uses
 the same `bets.db` as the CLI, so you can switch between them freely.
 
-- **Dashboard:** summary cards and all bets, newest first. The sport, book, and result filters apply to both.
+- **Dashboard:** summary cards and active bets, newest first. The sport, book, and result filters apply to both.
+  Use Show to switch between active, archived, and all bets.
+- **Export CSV:** downloads `bets.csv` with the bets that match the current filters.
 - **Add a bet:** follows the same rules as `add`. A blank timestamp means now.
 - **Settle or update a bet:** set the result and closing odds in its row, then press Save. Clearing the
   closing odds removes them. You can save closing odds while a bet is still pending.
 - **Edit or delete a bet:** Edit opens a form with every field, where you can also set the result back to
   pending. Delete asks for confirmation first.
+- **Archive or unarchive a bet:** hides it from the active view, or brings it back.
 
 If port 5000 is taken (on macOS, AirPlay Receiver often uses it), pick another with `--port 8000`.
 The server only accepts connections from your own computer. It has no login, so don't expose it to a network.
@@ -62,9 +67,34 @@ is answered, so Ctrl+C cancels the edit.
 `delete <bet_id>` shows the bet and asks for confirmation; add `-y` or `--yes` to skip the question.
 Deleting can't be undone.
 
+### Archiving bets
+
+`archive <bet_id>` hides a bet from `list`, `stats`, `export`, and the dashboard while keeping it in the
+database. `unarchive <bet_id>` brings it back. Archived bets don't count toward your record, profit, ROI,
+or CLV unless you ask for them with one of these flags on `list`, `stats`, or `export`:
+
+- `--include-archived`: active and archived bets together
+- `--archived-only`: just the archived ones
+
+### Exporting to CSV
+
+```bash
+python -m bet_tracker export
+python -m bet_tracker export nba-wins.csv --sport Basketball --result won --include-archived
+```
+
+The file defaults to `bets.csv` in the current folder, and **an existing file is replaced**. Filter with
+`--sport`, `--book`, `--result`, and the archive flags above. The file is UTF-8, oldest bet first, with
+these columns:
+
+`id,timestamp,sport,league,event,pick,book,line,american_odds,closing_odds,stake,result,profit_loss,clv_pct,archived`
+
+`closing_odds`, `profit_loss`, and `clv_pct` are empty when they don't apply, such as profit on a pending
+bet. `clv_pct` is a percentage rounded to two decimals, and `archived` is `true` or `false`.
+
 ### Stats
 
-`stats` covers all bets unless filtered with `--sport` and/or `--book` (exact names, ignoring case).
+`stats` covers all active bets unless filtered with `--sport` and/or `--book` (exact names, ignoring case).
 
 - **Total staked** includes pending bets; the settled portion is shown beside it.
 - **ROI** is net profit divided by the settled stake (won, lost, and push), so pending bets don't affect it.

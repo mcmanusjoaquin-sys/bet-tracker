@@ -51,8 +51,16 @@
       {{ filter_select("sport", "Sport", sports) }}
       {{ filter_select("book", "Book", books) }}
       {{ filter_select("result", "Result", results) }}
+      <label>Show
+        <select name="show" onchange="this.form.submit()">
+          {% for option in show_options %}
+          <option value="{{ option }}" {{ "selected" if option == filters.get("show", "active") }}>{{ option|capitalize }}</option>
+          {% endfor %}
+        </select>
+      </label>
       <noscript><button>Apply</button></noscript>
       {% if filters %}<a href="{{ url_for('index') }}">Clear</a>{% endif %}
+      <a class="button" href="{{ url_for('export_csv', **filters) }}">Export CSV</a>
     </form>
   </div>
 
@@ -74,7 +82,7 @@
         {% set closing = error.form.get("closing_odds", "") if error
            else "%+d"|format(bet.closing_odds) if bet.closing_odds is not none else "" %}
         {% set form_id = "settle-%d"|format(bet.id) %}
-        <tr id="bet-{{ bet.id }}">
+        <tr id="bet-{{ bet.id }}"{% if bet.archived %} class="archived"{% endif %}>
           <td class="num muted">{{ bet.id }}</td>
           <td class="nowrap">{{ bet.timestamp.strftime("%Y-%m-%d") }}</td>
           <td>{{ bet.sport }}</td>
@@ -101,10 +109,14 @@
               <button aria-label="Save bet {{ bet.id }}">Save</button>
             </form>
             <a href="{{ url_for('edit_bet', bet_id=bet.id, **filters) }}" aria-label="Edit bet {{ bet.id }}">Edit</a>
+            {% set action = "unarchive" if bet.archived else "archive" %}
+            <form method="post" action="{{ url_for('set_archived', bet_id=bet.id, archived=not bet.archived, **filters) }}">
+              <button class="link" aria-label="{{ action|capitalize }} bet {{ bet.id }}">{{ action|capitalize }}</button>
+            </form>
             <form method="post" action="{{ url_for('delete_bet', bet_id=bet.id, **filters) }}"
               data-confirm="Delete bet #{{ bet.id }} ({{ bet.pick }})? This can't be undone."
               onsubmit="return confirm(this.dataset.confirm)">
-              <button class="link-danger" aria-label="Delete bet {{ bet.id }}">Delete</button>
+              <button class="link danger" aria-label="Delete bet {{ bet.id }}">Delete</button>
             </form>
           </div></td>
         </tr>

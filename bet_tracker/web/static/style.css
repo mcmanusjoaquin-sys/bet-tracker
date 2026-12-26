@@ -54,7 +54,7 @@ a { color: var(--accent); }
 .card dd:not(.note) { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* Controls */
-input, select, button {
+input, select, button, .button {
   min-height: 36px;
   padding: 6px 10px;
   border: 1px solid var(--border);
@@ -63,8 +63,9 @@ input, select, button {
   color: inherit;
   font: inherit;
 }
-button { cursor: pointer; font-weight: 550; }
-button:hover { border-color: var(--accent); }
+button, .button { cursor: pointer; font-weight: 550; }
+.button { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
+button:hover, .button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 ::placeholder { color: var(--muted); opacity: .7; }
@@ -99,7 +100,7 @@ summary { padding: 14px 16px; cursor: pointer; font-size: 17px; font-weight: 600
 /* Table */
 .table-wrap { position: relative; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th, td { padding: 8px 10px; border-top: 1px solid var(--border); text-align: left; }
+th, td { padding: 8px; border-top: 1px solid var(--border); text-align: left; }
 th { color: var(--muted); font-size: 13px; font-weight: 550; white-space: nowrap; }
 th:first-child, td:first-child { padding-left: 16px; }
 th:last-child, td:last-child { padding-right: 16px; }
@@ -109,8 +110,9 @@ th:last-child, td:last-child { padding-right: 16px; }
 .strong { font-weight: 550; }
 td .odds { width: 80px; }
 .row-actions { display: flex; align-items: center; gap: 10px; }
-.link-danger { padding: 0; border: 0; background: none; color: var(--negative); font-weight: 400; }
-.link-danger:hover { text-decoration: underline; }
+.link { padding: 0; border: 0; background: none; color: var(--accent); font-weight: 400; text-decoration: underline; }
+.link.danger { color: var(--negative); }
+.archived td { color: var(--muted); }
 td select.won { color: var(--positive); }
 td select.lost { color: var(--negative); }
 td option { color: var(--text); }

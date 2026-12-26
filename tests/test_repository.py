@@ -108,3 +108,40 @@ def test_update_and_delete_unknown_bet(repository, make_bet):
     assert repository.update_bet(make_bet(id=99, pick="Other")) is False
     assert repository.delete_bet(99) is False
     assert repository.list_all() == [make_bet(id=1)]
+
+
+def test_migrates_archived_column(db_path):
+    """Upgrade a database that already has closing_odds but not archived."""
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute(PHASE_ONE_SCHEMA)
+        conn.execute("ALTER TABLE bets ADD COLUMN closing_odds INTEGER")
+        conn.execute(
+            "INSERT INTO bets VALUES (7, 'Baseball', 'MLB', 'Yankees @ Red Sox',"
+            " 'Yankees -1.5', 'DraftKings', '-1.5', -150, '25.50',"
+            " '2026-07-04T19:05:00-04:00', 'won', -160)"
+        )
+
+    BetRepository(db_path)
+    repository = BetRepository(db_path)  # Migrating twice is harmless
+
+    [bet] = repository.list_all()
+    assert (bet.id, bet.closing_odds, bet.archived) == (7, -160, False)
+    assert repository.set_archived(7, True) is True
+    assert BetRepository(db_path).get(7).archived is True
+
+
+def test_archived_is_stored_as_integer(repository, db_path, make_bet):
+    repository.add(make_bet())
+    repository.add(make_bet(archived=True))
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute("SELECT archived, typeof(archived) FROM bets").fetchall()
+    assert rows == [(0, "integer"), (1, "integer")]
+
+
+def test_archive_and_unarchive(repository, make_bet):
+    repository.add(make_bet())
+    assert repository.set_archived(1, True) is True
+    assert repository.get(1) == make_bet(id=1, archived=True)
+    assert repository.set_archived(1, False) is True
+    assert repository.get(1) == make_bet(id=1)
+    assert repository.set_archived(99, True) is False

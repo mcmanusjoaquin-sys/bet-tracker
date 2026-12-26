@@ -1,3 +1,5 @@
+import csv
+
 import pytest
 from click.testing import CliRunner
 
@@ -144,3 +146,109 @@ def test_delete_without_asking(run, repository, make_bet, flag):
     result = run("delete", "1", flag)
     assert "Delete this bet?" not in result.output
     assert repository.get(1) is None
+
+
+@pytest.fixture
+def mixed_bets(repository, make_bet):
+    """An active win and an archived loss."""
+    repository.add(
+        make_bet(pick="Kept", american_odds=100, stake="10", result="won")
+    )
+    repository.add(
+        make_bet(
+            pick="Hidden",
+            sport="Basketball",
+            book="FanDuel",
+            stake="30",
+            result="lost",
+            archived=True,
+        )
+    )
+
+
+def test_archive_and_unarchive(run, repository, make_bet):
+    repository.add(make_bet())
+    assert run("archive", "1").output == "Archived bet #1.\n"
+    assert repository.get(1).archived is True
+    assert run("list").output == "No matching bets.\n"
+    assert run("unarchive", "1").output == "Unarchived bet #1.\n"
+    assert repository.get(1) == make_bet(id=1)
+
+
+@pytest.mark.parametrize("command", ["archive", "unarchive"])
+def test_archive_unknown_bet(run, command):
+    result = run(command, "99")
+    assert result.exit_code == 1
+    assert result.output == "Error: No bet with ID 99.\n"
+
+
+def test_edit_keeps_bet_archived(run, repository, make_bet):
+    repository.add(make_bet(archived=True))
+    run("edit", "1", input="Hockey\n" + "\n" * 10)
+    assert repository.get(1) == make_bet(id=1, sport="Hockey", archived=True)
+
+
+@pytest.mark.parametrize(
+    ("flags", "shown", "record", "staked"),
+    [
+        ((), {"Kept"}, "1-0-0", "$10.00"),
+        (("--include-archived",), {"Kept", "Hidden"}, "1-1-0", "$40.00"),
+        (("--archived-only",), {"Hidden"}, "0-1-0", "$30.00"),
+    ],
+)
+def test_list_and_stats_archive_flags(run, mixed_bets, flags, shown, record, staked):
+    listing = run("list", *flags).output
+    assert {pick for pick in ("Kept", "Hidden") if pick in listing} == shown
+    stats = run("stats", *flags).output
+    assert record in stats
+    assert f"Total staked     {staked}" in stats
+
+
+def test_list_marks_archived_bets_when_mixed(run, mixed_bets):
+    header, _, *rows = run("list", "--include-archived").output.splitlines()
+    assert header.split()[-1] == "Archived"
+    assert [row.split()[-1] for row in rows] == ["no", "yes"]
+
+
+@pytest.mark.parametrize("command", ["list", "stats", "export"])
+def test_archive_flags_are_exclusive(run, command):
+    result = run(command, "--include-archived", "--archived-only")
+    assert result.exit_code == 2
+    assert "not both" in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "picks"),
+    [
+        ((), ["Kept"]),
+        (("--include-archived",), ["Kept", "Hidden"]),
+        (("--archived-only",), ["Hidden"]),
+        (("--include-archived", "--sport", "basketball"), ["Hidden"]),
+        (("--include-archived", "--book", "DRAFTKINGS"), ["Kept"]),
+        (("--include-archived", "--result", "lost"), ["Hidden"]),
+        (("--result", "lost"), []),
+    ],
+)
+def test_export_filters(run, mixed_bets, tmp_path, args, picks):
+    path = tmp_path / "out.csv"
+    result = run("export", str(path), *args)
+    assert result.exit_code == 0
+    assert f"Exported {len(picks)} bet" in result.output
+    with path.open(encoding="utf-8", newline="") as file:
+        assert [row["pick"] for row in csv.DictReader(file)] == picks
+
+
+def test_export_defaults_to_bets_csv(run, repository, make_bet, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    repository.add(make_bet(pick="Dončić over 27.5"))
+    assert run("export").output == "Exported 1 bet to bets.csv.\n"
+    assert "Dončić" in (tmp_path / "bets.csv").read_bytes().decode("utf-8")
+
+
+def test_export_errors(run, repository, db_path, make_bet, tmp_path):
+    repository.add(make_bet())
+    assert "choose another file" in run("export", str(db_path)).output
+    assert repository.list_all() == [make_bet(id=1)]  # The database is intact
+    missing = run("export", str(tmp_path / "missing" / "out.csv"))
+    assert missing.exit_code == 1
+    assert "Could not write" in missing.output

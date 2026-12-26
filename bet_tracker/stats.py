@@ -44,8 +44,12 @@ def filter_bets(
     sport: str | None = None,
     book: str | None = None,
     result: Result | None = None,
+    archived: bool | None = None,
 ) -> list[Bet]:
-    """Return bets matching every given filter; text matching ignores case."""
+    """Return bets matching every given filter; text matching ignores case.
+
+    A filter left as None matches everything.
+    """
 
     def matches(value: str, wanted: str | None) -> bool:
         return wanted is None or value.casefold() == wanted.strip().casefold()
@@ -56,6 +60,7 @@ def filter_bets(
         if matches(bet.sport, sport)
         and matches(bet.book, book)
         and (result is None or bet.result == result)
+        and (archived is None or bet.archived == archived)
     ]
 
 

@@ -88,6 +88,7 @@ class Bet:
     result: Result = Result.PENDING
     id: int | None = None  # Assigned by the database
     closing_odds: int | None = None  # American odds when the market closed
+    archived: bool = False  # Hidden from the default views
 
     def __post_init__(self) -> None:
         for name in ("sport", "league", "event", "pick", "book", "line"):
@@ -98,3 +99,4 @@ class Bet:
         self.stake = parse_stake(self.stake)
         self.timestamp = parse_timestamp(self.timestamp)
         self.result = Result(self.result)
+        self.archived = bool(self.archived)  # SQLite stores 0 or 1
