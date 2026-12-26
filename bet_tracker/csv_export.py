@@ -14,11 +14,14 @@ COLUMNS = (
 )
 
 
-def to_csv(bets: Iterable[Bet]) -> str:
-    """Return the bets as CSV text; values that don't apply are left empty."""
+def to_csv(bets: Iterable[Bet], bet_type: bool = False) -> str:
+    """Return the bets as CSV text; values that don't apply are left empty.
+
+    bet_type adds that column at the end, leaving the original columns in place.
+    """
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(COLUMNS)
+    writer.writerow(COLUMNS + (("bet_type",) if bet_type else ()))
     for bet in bets:
         clv_pct = clv(bet)
         writer.writerow(
@@ -39,5 +42,6 @@ def to_csv(bets: Iterable[Bet]) -> str:
                 None if clv_pct is None else f"{clv_pct:.2f}",
                 "true" if bet.archived else "false",
             )
+            + ((bet.bet_type,) if bet_type else ())
         )
     return output.getvalue()

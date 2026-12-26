@@ -16,6 +16,37 @@ class Result(StrEnum):
     PUSH = "push"
 
 
+class BetType(StrEnum):
+    SPREAD = "spread"
+    MONEYLINE = "moneyline"
+    TOTAL = "total"
+    PLAYER_PROP = "player_prop"
+    OTHER = "other"
+
+    @property
+    def label(self) -> str:
+        if self is BetType.TOTAL:
+            return "Total (over/under)"
+        return self.value.replace("_", " ").capitalize()
+
+
+def parse_bet_type(value: str | None) -> BetType | None:
+    """Parse an optional bet type; None or blank means it isn't set."""
+    if value is None or not value.strip():
+        return None
+    try:
+        return BetType(value.strip().casefold())
+    except ValueError:
+        raise ValueError(
+            "must be spread, moneyline, total, player_prop, or other"
+        ) from None
+
+
+def default_line(line: str, bet_type: BetType | None) -> str:
+    """Return "ML" for a moneyline bet without a line, otherwise the line as is."""
+    return "ML" if bet_type == BetType.MONEYLINE and not line.strip() else line
+
+
 def parse_text(value: str) -> str:
     value = value.strip()
     if not value:
@@ -81,7 +112,7 @@ class Bet:
     event: str
     pick: str
     book: str
-    line: str  # Free text: a spread/total ("-1.5") or a moneyline price ("-150")
+    line: str  # Free text: a spread/total ("-1.5"), or "ML" for a moneyline
     american_odds: int
     stake: Decimal
     timestamp: datetime = field(default_factory=now)
@@ -89,8 +120,11 @@ class Bet:
     id: int | None = None  # Assigned by the database
     closing_odds: int | None = None  # American odds when the market closed
     archived: bool = False  # Hidden from the default views
+    bet_type: BetType | None = None
 
     def __post_init__(self) -> None:
+        self.bet_type = parse_bet_type(self.bet_type)
+        self.line = default_line(self.line, self.bet_type)
         for name in ("sport", "league", "event", "pick", "book", "line"):
             setattr(self, name, parse_text(getattr(self, name)))
         self.american_odds = parse_odds(self.american_odds)

@@ -125,7 +125,7 @@
         </div></td>
       </tr>
       <tr>
-        <td class="details">{{ bet.event }} · {{ bet.sport }}/{{ bet.league }}
+        <td class="details">{{ bet.event }} · {{ bet.sport }}/{{ bet.league }}{% if bet.bet_type %} · {{ bet.bet_type.label }}{% endif %}
           {%- if bet.result == "pending" %} <span class="pill score" data-bet-id="{{ bet.id }}" hidden></span>{% endif %}</td>
       </tr>
       {% if error %}

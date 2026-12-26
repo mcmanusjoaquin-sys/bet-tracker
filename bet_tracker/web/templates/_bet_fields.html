@@ -71,12 +71,24 @@
 <div id="games" data-url="{{ url_for('games_api') }}" role="group" aria-labelledby="games-label" hidden>
   <p class="hint" id="games-label">Games on this date. Choose one to fill in the event, or type to narrow the list.</p>
   <div class="games"></div>
+  <p id="odds-reference" role="status" hidden></p>
 </div>
 {% endif %}
+<div class="field">
+  <label for="bet_type">Bet type (optional)</label>
+  <select id="bet_type" name="bet_type" autocomplete="off">
+    <option value="">Not set</option>
+    {% for option in bet_types %}
+    <option value="{{ option }}"{{ " selected" if option == form.get("bet_type") }}>{{ option.label }}</option>
+    {% endfor %}
+  </select>
+  {% if errors["bet_type"] %}<p class="error">{{ errors["bet_type"] }}</p>{% endif %}
+</div>
 {{ field("pick", "Pick", "Celtics -4.5", hint="Team, total, or player prop, e.g. Tatum over 27.5 points") }}
-{{ field("book", "Book", "DraftKings", list="books") }}
-{{ field("line", "Line", "-4.5", hint="Spread, total, or prop number; for a moneyline, the price") }}
+{{ field("line", "Line", "-4.5", hint="Blank means ML for a moneyline" if editing
+         else "Filled in from a number in the pick. Blank means ML for a moneyline") }}
 {{ field("american_odds", "Odds (American)", "-110") }}
+{{ field("book", "Book", "DraftKings", list="books") }}
 {{ field("stake", "Stake ($)", "25.00") }}
 <div class="field">
   <label for="result">Result</label>

@@ -12,7 +12,9 @@ from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
 from bet_tracker.models import (
     Bet,
+    BetType,
     Result,
+    default_line,
     now,
     parse_closing_odds,
     parse_odds,
@@ -59,11 +61,14 @@ def ask[T](label: str, parse: Callable[[str], T], default: str | None = None) ->
     return click.prompt(label, default=default, value_proc=convert)
 
 
-def prompt_bet(current: Bet | None = None) -> Bet:
-    """Prompt for every field, defaulting to the current bet's values if given."""
+def prompt_bet(current: Bet | None = None, bet_type: BetType | None = None) -> Bet:
+    """Prompt for every field but the bet type.
 
-    def ask_text(label: str, name: str) -> str:
-        return ask(label, parse_text, getattr(current, name) if current else None)
+    Defaults are the current bet's values if given.
+    """
+
+    def ask_text(label: str, name: str, default: str | None = None) -> str:
+        return ask(label, parse_text, getattr(current, name) if current else default)
 
     bet = Bet(
         sport=ask_text("Sport", "sport"),
@@ -71,7 +76,9 @@ def prompt_bet(current: Bet | None = None) -> Bet:
         event=ask_text("Event", "event"),
         pick=ask_text("Pick", "pick"),
         book=ask_text("Book", "book"),
-        line=ask_text("Line (e.g. -1.5 or -150)", "line"),
+        line=ask_text(
+            "Line (e.g. -1.5 or -150)", "line", default_line("", bet_type) or None
+        ),
         american_odds=ask(
             "American odds (e.g. -150)",
             parse_odds,
@@ -88,6 +95,7 @@ def prompt_bet(current: Bet | None = None) -> Bet:
             type=click.Choice([r.value for r in Result], case_sensitive=False),
             default=(current.result if current else Result.PENDING).value,
         ),
+        bet_type=bet_type,
     )
     if current:
         bet.id = current.id
@@ -155,7 +163,8 @@ def describe(bet: Bet) -> str:
     """Return a one-line summary of a bet."""
     return (
         f"Bet #{bet.id}: {bet.timestamp:%Y-%m-%d} {bet.sport}, {bet.event}, "
-        f"{bet.pick} at {bet.american_odds:+d} ({bet.book}), "
+        f"{bet.pick}{f' [{bet.bet_type.label}]' if bet.bet_type else ''}"
+        f" at {bet.american_odds:+d} ({bet.book}), "
         f"${bet.stake:,.2f}, {bet.result.value}"
         f"{', archived' if bet.archived else ''}"
     )
@@ -171,9 +180,14 @@ def cli() -> None:
 
 
 @cli.command()
-def add() -> None:
+@click.option(
+    "--bet-type",
+    type=click.Choice([t.value for t in BetType], case_sensitive=False),
+    help="Kind of bet. For a moneyline, the line defaults to ML.",
+)
+def add(bet_type: str | None) -> None:
     """Prompt for a bet's details and save it."""
-    bet = prompt_bet()
+    bet = prompt_bet(bet_type=BetType(bet_type) if bet_type else None)
     with open_repository() as repository:
         bet_id = repository.add(bet)
     click.echo(f"Saved bet #{bet_id}.")
@@ -222,7 +236,12 @@ def settle(bet_id: int, result: str, closing_odds: int | None) -> None:
 
 @cli.command()
 @click.argument("bet_id", type=int)
-def edit(bet_id: int) -> None:
+@click.option(
+    "--bet-type",
+    type=click.Choice([*(t.value for t in BetType), "none"], case_sensitive=False),
+    help="Change the kind of bet, or none to clear it. Kept as it is if omitted.",
+)
+def edit(bet_id: int, bet_type: str | None) -> None:
     """Change any of a bet's details.
 
     Press Enter to keep the value shown in brackets. Nothing is saved until the
@@ -232,7 +251,10 @@ def edit(bet_id: int) -> None:
         current = repository.get(bet_id)
         if current is None:
             raise not_found(bet_id)
-        bet = prompt_bet(current)
+        new_type = current.bet_type
+        if bet_type:
+            new_type = None if bet_type == "none" else BetType(bet_type)
+        bet = prompt_bet(current, new_type)
         if not repository.update_bet(bet):
             raise not_found(bet_id)
     click.echo(f"Updated {describe(bet)}")
@@ -346,7 +368,7 @@ def export(
     if output_path.resolve() == repository.db_path.resolve():
         raise click.ClickException("That is the bet database; choose another file.")
     try:
-        output_path.write_text(to_csv(bets), encoding="utf-8", newline="")
+        output_path.write_text(to_csv(bets, bet_type=True), encoding="utf-8", newline="")
     except OSError as exc:
         raise click.ClickException(f"Could not write {output_path}: {exc.strerror}")
     noun = "bet" if len(bets) == 1 else "bets"

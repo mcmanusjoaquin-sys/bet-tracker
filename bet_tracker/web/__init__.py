@@ -21,8 +21,11 @@ from bet_tracker.formatting import format_percent, format_profit
 from bet_tracker.live_scores import LEAGUES, LiveScores, supported_league
 from bet_tracker.models import (
     Bet,
+    BetType,
     Result,
+    default_line,
     now,
+    parse_bet_type,
     parse_closing_odds,
     parse_odds,
     parse_stake,
@@ -68,6 +71,7 @@ def parse_new_timestamp(value: str) -> datetime:
 
 # Field name -> (label used in error messages, parser)
 BET_FIELDS = {
+    "bet_type": ("Bet type", parse_bet_type),
     "sport": ("Sport", parse_text),
     "league": ("League", parse_text),
     "event": ("Event", parse_text),
@@ -110,6 +114,7 @@ def edit_form_values(bet: Bet) -> dict[str, str]:
     closing = bet.closing_odds
     return {
         **{name: str(getattr(bet, name)) for name in BET_FIELDS},
+        "bet_type": bet.bet_type or "",
         "american_odds": f"{bet.american_odds:+d}",
         "timestamp": picker_time(bet).isoformat(),
         "date": bet.timestamp.date().isoformat(),
@@ -149,6 +154,10 @@ def parse_bet_form(
                 value = submitted_timestamp(form)
             elif name in ("sport", "league") and value == OTHER:
                 value = form.get(f"{name}_other", "")
+            elif name == "bet_type" and current and name not in form:
+                value = current.bet_type
+            elif name == "line":
+                value = default_line(value, values.get("bet_type"))
             values[name] = parse(value)
         except ValueError as exc:
             errors[name] = f"{label} {exc}."
@@ -235,6 +244,8 @@ def create_app(
         percent=format_percent, money=format_profit, clv=clv, profit=profit
     )
 
+    app.jinja_env.globals["bet_types"] = list(BetType)
+
     def dashboard(status: int = 200, **context) -> tuple[str, int]:
         filters = active_filters()
         all_bets = repository.list_all()
@@ -281,7 +292,7 @@ def create_app(
     def export_csv():
         bets = apply_filters(repository.list_all(), active_filters())
         headers = {"Content-Disposition": 'attachment; filename="bets.csv"'}
-        return Response(to_csv(bets), mimetype="text/csv", headers=headers)
+        return Response(to_csv(bets, bet_type=True), mimetype="text/csv", headers=headers)
 
     @app.get("/api/live-scores")
     def live_scores_api():

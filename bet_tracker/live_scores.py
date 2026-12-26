@@ -11,7 +11,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from http.client import HTTPException
 from urllib.parse import urlencode
@@ -84,6 +84,17 @@ class Team:
 
 
 @dataclass(frozen=True)
+class Odds:
+    """A sportsbook's pre-game odds, as display text; None where not offered."""
+
+    provider: str
+    spread: str | None  # E.g. "MIN -7"
+    total: str | None
+    away_moneyline: str | None
+    home_moneyline: str | None
+
+
+@dataclass(frozen=True)
 class Game:
     home: Team
     away: Team
@@ -92,6 +103,7 @@ class Game:
     state: str  # "live", "scheduled", "final", or "other" (postponed, canceled)
     detail: str  # E.g. "Q3 4:12", "Final/OT", or "Postponed"
     neutral: bool = False  # Played at a neutral site
+    odds: Odds | None = None  # Only for games that haven't started
 
 
 # --- Reading ESPN's data ---
@@ -106,6 +118,66 @@ def fetch_scoreboard(league: str, day: date) -> dict:
     url = f"{BASE_URL}/{info.path}/scoreboard?{urlencode(query)}"
     with urlopen(url, timeout=TIMEOUT_SECONDS) as response:
         return json.load(response)
+
+
+def dig(data: object, *keys: str) -> object:
+    """Return a nested dict value, or None if any level is missing."""
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data
+
+
+def to_number(value: object) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_moneyline(odds: dict, side: str) -> str | None:
+    """Return "home" or "away" moneyline odds, e.g. "+260"."""
+    price = dig(odds, "moneyline", side, "close", "odds")
+    if price is None:  # An older layout
+        price = dig(odds, f"{side}TeamOdds", "moneyLine")
+    if str(price).upper() == "EVEN":
+        return "+100"
+    number = to_number(price)  # Not a number while betting is off
+    return f"{number:+.0f}" if number and abs(number) >= 100 else None
+
+
+def parse_spread(odds: dict, away: Team, home: Team) -> str | None:
+    """Return the favorite and its spread, e.g. "MIN -7".
+
+    ESPN's own summary, "details", isn't used as it holds the moneyline in some
+    sports.
+    """
+    line = to_number(dig(odds, "pointSpread", "home", "close", "line"))
+    if line is None:
+        line = to_number(odds.get("spread"))
+    if line is None:
+        return None
+    if line == 0:
+        return "PK"
+    favorite = home if line < 0 else away
+    return f"{favorite.abbreviation} {-abs(line):g}"
+
+
+def parse_odds(entries: object, away: Team, home: Team) -> Odds | None:
+    """Return the first sportsbook's odds that have anything to show."""
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        total = to_number(entry.get("overUnder"))
+        odds = Odds(
+            provider=str(dig(entry, "provider", "name") or "Sportsbook"),
+            spread=parse_spread(entry, away, home),
+            total=f"{total:g}" if total else None,
+            away_moneyline=parse_moneyline(entry, "away"),
+            home_moneyline=parse_moneyline(entry, "home"),
+        )
+        if odds.spread or odds.total or odds.away_moneyline or odds.home_moneyline:
+            return odds
+    return None
 
 
 def parse_game(event: dict, league: str) -> Game:
@@ -144,6 +216,9 @@ def parse_game(event: dict, league: str) -> Game:
         state=state,
         detail=detail,
         neutral=competition.get("neutralSite", False),
+        odds=parse_odds(competition.get("odds"), teams["away"], teams["home"])
+        if state == "scheduled"
+        else None,
     )
 
 
@@ -324,6 +399,26 @@ def describe_game(game: Game, day: date) -> dict[str, str]:
     return {"state": game.state, "text": text, "title": matchup}
 
 
+def describe_odds(game: Game) -> dict[str, str | None] | None:
+    """Return a game's odds with a summary such as "Spread MIN -7 · Total 41.5"."""
+    if (odds := game.odds) is None:
+        return None
+    moneylines = [
+        f"{team.abbreviation} {price}"
+        for team, price in (
+            (game.away, odds.away_moneyline),
+            (game.home, odds.home_moneyline),
+        )
+        if price
+    ]
+    parts = [
+        odds.spread and f"Spread {odds.spread}",
+        odds.total and f"Total {odds.total}",
+        moneylines and f"ML {' / '.join(moneylines)}",
+    ]
+    return asdict(odds) | {"text": " · ".join(part for part in parts if part)}
+
+
 class LiveScores:
     """Looks up scores, remembering each league and date for a short time."""
 
@@ -354,8 +449,11 @@ class LiveScores:
             self._cache[key] = (now + CACHE_SECONDS, games)
         return games
 
-    def suggestions(self, league: str, day: date) -> list[dict[str, str]]:
-        """Return a day's games to choose from: live, then upcoming, then finished."""
+    def suggestions(self, league: str, day: date) -> list[dict]:
+        """Return a day's games to choose from: live, then upcoming, then finished.
+
+        Upcoming games also have "odds" when ESPN lists them.
+        """
         games = self.games(league, day)
         order = ("live", "scheduled", "final", "other")
         choices = []
@@ -372,6 +470,8 @@ class LiveScores:
                         "status": description["text"],
                     }
                 )
+                if odds := describe_odds(game):
+                    choices[-1]["odds"] = odds
         return choices
 
     def for_bets(self, bets: Iterable[Bet]) -> dict[int, dict[str, str]]:

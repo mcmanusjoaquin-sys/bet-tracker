@@ -16,6 +16,7 @@ Then:
 
 ```bash
 python -m bet_tracker add    # prompts for each field and saves the bet
+python -m bet_tracker add --bet-type moneyline   # optional type; the line defaults to ML
 python -m bet_tracker list   # prints active bets, oldest first
 python -m bet_tracker settle 1 won --closing-odds -160
 python -m bet_tracker edit 1     # prompts for each field, keeping current values by default
@@ -46,6 +47,12 @@ the same `bets.db` as the CLI, so you can switch between them freely.
   a date, which defaults to today. Choose a sport and league to see that day's games, then click one to
   fill in the event. Pick Other to type any sport or league, and type any event you like. Sportsbooks
   you've used before are suggested, most used first.
+  - **Line** fills itself in from a number in the pick, such as `Bengals -6.5` or `Over 44.5`, until you
+    type your own.
+  - **Bet type** is optional: spread, moneyline, total, player prop, or other. A moneyline with no line is
+    saved as `ML`.
+  - **Reference odds** appear when you choose a game that hasn't started and ESPN lists a sportsbook's odds
+    for it. They are never copied into the form, and may differ from your book's.
 - **Live scores:** pending bets show the game's score, final, or start time when it can be found (see below).
 - **Settle or update a bet:** set the result and closing odds in its row, then press Save. Clearing the
   closing odds removes them. You can save closing odds while a bet is still pending.
@@ -81,7 +88,8 @@ flag off keeps any closing odds already saved.
 
 `edit <bet_id>` prompts for every field. Press Enter to keep the value in brackets, choose `pending` to
 reopen a settled bet, or type `none` to clear the closing odds. Nothing is saved until the last prompt
-is answered, so Ctrl+C cancels the edit.
+is answered, so Ctrl+C cancels the edit. The bet type isn't prompted for: change it with `--bet-type total`
+(or `spread`, `moneyline`, `player_prop`, `other`), or clear it with `--bet-type none`.
 
 `delete <bet_id>` shows the bet and asks for confirmation; add `-y` or `--yes` to skip the question.
 Deleting can't be undone.
@@ -106,9 +114,9 @@ The file defaults to `bets.csv` in the current folder, and **an existing file is
 `--sport`, `--book`, `--result`, and the archive flags above. The file is UTF-8, oldest bet first, with
 these columns:
 
-`id,timestamp,sport,league,event,pick,book,line,american_odds,closing_odds,stake,result,profit_loss,clv_pct,archived`
+`id,timestamp,sport,league,event,pick,book,line,american_odds,closing_odds,stake,result,profit_loss,clv_pct,archived,bet_type`
 
-`closing_odds`, `profit_loss`, and `clv_pct` are empty when they don't apply, such as profit on a pending
+`closing_odds`, `profit_loss`, `clv_pct`, and `bet_type` are empty when they don't apply, such as profit on a pending
 bet. `clv_pct` is a percentage rounded to two decimals, and `archived` is `true` or `false`.
 
 ### Stats

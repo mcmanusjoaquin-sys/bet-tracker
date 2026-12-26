@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS bets (
     result        TEXT NOT NULL DEFAULT 'pending'
                   CHECK (result IN ('pending', 'won', 'lost', 'push')),
     closing_odds  INTEGER,
-    archived      INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
+    archived      INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    bet_type      TEXT
 )
 """
 
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS bets (
 ADDED_COLUMNS = {
     "closing_odds": "INTEGER",
     "archived": "INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))",
+    "bet_type": "TEXT",
 }
 
 
@@ -71,6 +73,7 @@ class BetRepository:
             bet.result.value,
             bet.closing_odds,
             int(bet.archived),
+            bet.bet_type.value if bet.bet_type else None,
         )
 
     def add(self, bet: Bet) -> int:
@@ -80,8 +83,8 @@ class BetRepository:
                 """
                 INSERT INTO bets (sport, league, event, pick, book, line,
                                   american_odds, stake, timestamp, result,
-                                  closing_odds, archived)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  closing_odds, archived, bet_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._values(bet),
             )
@@ -126,7 +129,7 @@ class BetRepository:
                 UPDATE bets
                 SET sport = ?, league = ?, event = ?, pick = ?, book = ?, line = ?,
                     american_odds = ?, stake = ?, timestamp = ?, result = ?,
-                    closing_odds = ?, archived = ?
+                    closing_odds = ?, archived = ?, bet_type = ?
                 WHERE id = ?
                 """,
                 (*self._values(bet), bet.id),
