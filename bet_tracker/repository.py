@@ -1,0 +1,71 @@
+"""SQLite persistence for bets."""
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from bet_tracker.models import Bet
+
+DB_PATH = Path(__file__).resolve().parent.parent / "bets.db"
+
+# stake is TEXT so that exact decimal values survive the round trip.
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS bets (
+    id            INTEGER PRIMARY KEY,
+    sport         TEXT NOT NULL,
+    league        TEXT NOT NULL,
+    event         TEXT NOT NULL,
+    pick          TEXT NOT NULL,
+    book          TEXT NOT NULL,
+    line          TEXT NOT NULL,
+    american_odds INTEGER NOT NULL,
+    stake         TEXT NOT NULL,
+    timestamp     TEXT NOT NULL,
+    result        TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (result IN ('pending', 'won', 'lost', 'push'))
+)
+"""
+
+
+class BetRepository:
+    def __init__(self, db_path: Path = DB_PATH) -> None:
+        self.db_path = db_path
+        with closing(self._connect()) as conn, conn:
+            conn.execute(SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def add(self, bet: Bet) -> int:
+        """Save a bet, set its id, and return that id."""
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO bets (sport, league, event, pick, book, line,
+                                  american_odds, stake, timestamp, result)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    bet.sport,
+                    bet.league,
+                    bet.event,
+                    bet.pick,
+                    bet.book,
+                    bet.line,
+                    bet.american_odds,
+                    str(bet.stake),
+                    bet.timestamp.isoformat(),
+                    bet.result.value,
+                ),
+            )
+        bet.id = cursor.lastrowid
+        return bet.id
+
+    def list_all(self) -> list[Bet]:
+        """Return every bet, oldest first."""
+        with closing(self._connect()) as conn:
+            # datetime() normalises UTC offsets so mixed timezones sort correctly.
+            rows = conn.execute("SELECT * FROM bets ORDER BY datetime(timestamp), id")
+            return [Bet(**dict(row)) for row in rows]
