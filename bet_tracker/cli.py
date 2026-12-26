@@ -1,7 +1,9 @@
 """Command-line interface."""
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from decimal import Decimal
 
 import click
 
@@ -15,9 +17,39 @@ from bet_tracker.models import (
     parse_timestamp,
 )
 from bet_tracker.repository import BetRepository
+from bet_tracker.stats import clv, profit, summarize
 
-HEADERS = ("Date", "Sport", "Pick", "Book", "Line", "Odds", "Stake", "Result")
-RIGHT_ALIGNED = {"Line", "Odds", "Stake"}
+HEADERS = (
+    "ID", "Date", "Sport", "Pick", "Book", "Line", "Odds", "Stake", "Result", "CLV"
+)
+RIGHT_ALIGNED = {"ID", "Line", "Odds", "Stake", "CLV"}
+
+
+@contextmanager
+def open_repository() -> Iterator[BetRepository]:
+    """Yield the repository, reporting database errors without a traceback."""
+    try:
+        yield BetRepository()
+    except sqlite3.Error as exc:
+        raise click.ClickException(f"Database error: {exc}") from exc
+
+
+def format_percent(value: Decimal | None) -> str:
+    return "-" if value is None else f"{value:+.2f}%"
+
+
+def format_profit(value: Decimal) -> str:
+    sign = "+" if value > 0 else "-" if value < 0 else ""
+    return f"{sign}${abs(value):,.2f}"
+
+
+def odds_option(
+    ctx: click.Context, param: click.Parameter, value: str | None
+) -> int | None:
+    try:
+        return None if value is None else parse_odds(value)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc)) from None
 
 
 def ask[T](label: str, parse: Callable[[str], T], default: str | None = None) -> T:
@@ -35,6 +67,7 @@ def ask[T](label: str, parse: Callable[[str], T], default: str | None = None) ->
 def format_table(bets: list[Bet]) -> str:
     rows = [
         (
+            str(bet.id),
             f"{bet.timestamp:%Y-%m-%d}",
             bet.sport,
             bet.pick,
@@ -43,6 +76,7 @@ def format_table(bets: list[Bet]) -> str:
             f"{bet.american_odds:+d}",
             f"${bet.stake:,.2f}",
             bet.result.value,
+            format_percent(clv(bet)),
         )
         for bet in bets
     ]
@@ -82,18 +116,79 @@ def add() -> None:
             default=Result.PENDING.value,
         ),
     )
-    try:
-        bet_id = BetRepository().add(bet)
-    except sqlite3.Error as exc:
-        raise click.ClickException(f"Could not save bet: {exc}") from exc
+    with open_repository() as repository:
+        bet_id = repository.add(bet)
     click.echo(f"Saved bet #{bet_id}.")
 
 
 @cli.command(name="list")
 def list_bets() -> None:
     """Print all saved bets."""
-    try:
-        bets = BetRepository().list_all()
-    except sqlite3.Error as exc:
-        raise click.ClickException(f"Could not read bets: {exc}") from exc
+    with open_repository() as repository:
+        bets = repository.list_all()
     click.echo(format_table(bets) if bets else "No bets saved yet.")
+
+
+@cli.command()
+@click.argument("bet_id", type=int)
+@click.argument(
+    "result",
+    type=click.Choice(
+        [Result.WON.value, Result.LOST.value, Result.PUSH.value], case_sensitive=False
+    ),
+)
+@click.option(
+    "--closing-odds",
+    callback=odds_option,
+    metavar="ODDS",
+    help="American odds at close, e.g. -160 or +120.",
+)
+def settle(bet_id: int, result: str, closing_odds: int | None) -> None:
+    """Record a bet's result, and optionally its closing odds.
+
+    Run it again on a settled bet to correct the result or closing odds.
+    """
+    with open_repository() as repository:
+        bet = repository.settle(bet_id, Result(result), closing_odds)
+    if bet is None:
+        raise click.ClickException(f"No bet with ID {bet_id}.")
+    message = f"Bet #{bet.id} {bet.result.value}: {format_profit(profit(bet))}"
+    if bet.closing_odds is not None:
+        message += f", CLV {format_percent(clv(bet))}"
+    click.echo(message)
+
+
+@cli.command()
+@click.option("--sport", help="Only include this sport (case-insensitive).")
+@click.option("--book", help="Only include this sportsbook (case-insensitive).")
+def stats(sport: str | None, book: str | None) -> None:
+    """Print record, profit, ROI, and average CLV."""
+    with open_repository() as repository:
+        bets = repository.list_all()
+    if sport is not None:
+        bets = [b for b in bets if b.sport.casefold() == sport.strip().casefold()]
+    if book is not None:
+        bets = [b for b in bets if b.book.casefold() == book.strip().casefold()]
+    if not bets:
+        click.echo("No matching bets.")
+        return
+
+    summary = summarize(bets)
+    record = f"{summary.won}-{summary.lost}-{summary.push}"
+    rows = [
+        ("Total bets", str(summary.total)),
+        ("Record (W-L-P)", f"{record} ({summary.pending} pending)"),
+        (
+            "Total staked",
+            f"${summary.staked:,.2f} (${summary.settled_stake:,.2f} settled)",
+        ),
+        ("Net profit/loss", format_profit(summary.net_profit)),
+        ("ROI", format_percent(summary.roi)),
+        (
+            "Average CLV",
+            f"{format_percent(summary.average_clv)}"
+            f" ({summary.clv_count} with closing odds)",
+        ),
+    ]
+    for label, value in rows:
+        click.echo(f"{label:<17}{value}")

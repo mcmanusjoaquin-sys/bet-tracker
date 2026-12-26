@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from bet_tracker.models import Bet
+from bet_tracker.models import Bet, Result
 
 DB_PATH = Path(__file__).resolve().parent.parent / "bets.db"
 
@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS bets (
     stake         TEXT NOT NULL,
     timestamp     TEXT NOT NULL,
     result        TEXT NOT NULL DEFAULT 'pending'
-                  CHECK (result IN ('pending', 'won', 'lost', 'push'))
+                  CHECK (result IN ('pending', 'won', 'lost', 'push')),
+    closing_odds  INTEGER
 )
 """
 
@@ -32,6 +33,14 @@ class BetRepository:
         self.db_path = db_path
         with closing(self._connect()) as conn, conn:
             conn.execute(SCHEMA)
+            self._migrate(conn)
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Add columns missing from databases made by earlier versions."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(bets)")}
+        if "closing_odds" not in columns:
+            conn.execute("ALTER TABLE bets ADD COLUMN closing_odds INTEGER")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
@@ -44,8 +53,9 @@ class BetRepository:
             cursor = conn.execute(
                 """
                 INSERT INTO bets (sport, league, event, pick, book, line,
-                                  american_odds, stake, timestamp, result)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  american_odds, stake, timestamp, result,
+                                  closing_odds)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     bet.sport,
@@ -58,10 +68,30 @@ class BetRepository:
                     str(bet.stake),
                     bet.timestamp.isoformat(),
                     bet.result.value,
+                    bet.closing_odds,
                 ),
             )
         bet.id = cursor.lastrowid
         return bet.id
+
+    def settle(
+        self, bet_id: int, result: Result, closing_odds: int | None = None
+    ) -> Bet | None:
+        """Set a bet's result and return the updated bet, or None if not found.
+
+        Closing odds already on the bet are kept when none are given.
+        """
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                UPDATE bets
+                SET result = ?, closing_odds = COALESCE(?, closing_odds)
+                WHERE id = ?
+                """,
+                (result.value, closing_odds, bet_id),
+            )
+            row = conn.execute("SELECT * FROM bets WHERE id = ?", (bet_id,)).fetchone()
+        return Bet(**dict(row)) if row else None
 
     def list_all(self) -> list[Bet]:
         """Return every bet, oldest first."""

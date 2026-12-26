@@ -73,11 +73,14 @@ class Bet:
     timestamp: datetime = field(default_factory=now)
     result: Result = Result.PENDING
     id: int | None = None  # Assigned by the database
+    closing_odds: int | None = None  # American odds when the market closed
 
     def __post_init__(self) -> None:
         for name in ("sport", "league", "event", "pick", "book", "line"):
             setattr(self, name, parse_text(getattr(self, name)))
         self.american_odds = parse_odds(self.american_odds)
+        if self.closing_odds is not None:
+            self.closing_odds = parse_odds(self.closing_odds)
         self.stake = parse_stake(self.stake)
         self.timestamp = parse_timestamp(self.timestamp)
         self.result = Result(self.result)

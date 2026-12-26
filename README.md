@@ -17,7 +17,33 @@ Then:
 ```bash
 python -m bet_tracker add    # prompts for each field and saves the bet
 python -m bet_tracker list   # prints all saved bets, oldest first
+python -m bet_tracker settle 1 won --closing-odds -160
+python -m bet_tracker stats --sport Baseball --book DraftKings
 ```
 
 Press Enter to accept a default shown in brackets (timestamp: now, result: `pending`).
 Bets are stored in `bets.db` in the project root, which is created on first use and ignored by git.
+Databases from earlier versions are upgraded automatically, keeping existing bets.
+
+### Settling bets
+
+`settle <bet_id> <won|lost|push>` records a result; find the ID with `list`. `--closing-odds` is
+optional. To add or correct closing odds later, run `settle` again with the same result. Leaving the
+flag off keeps any closing odds already saved.
+
+### Stats
+
+`stats` covers all bets unless filtered with `--sport` and/or `--book` (exact names, ignoring case).
+
+- **Total staked** includes pending bets; the settled portion is shown beside it.
+- **ROI** is net profit divided by the settled stake (won, lost, and push), so pending bets don't affect it.
+- **CLV** is `(taken decimal odds / closing decimal odds - 1) * 100`; positive means you beat the close.
+  It compares prices only, so enter closing odds for the same line you bet.
+- **Average CLV** is the unweighted mean across bets with closing odds.
+
+## Running the tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
