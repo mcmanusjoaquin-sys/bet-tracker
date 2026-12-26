@@ -18,7 +18,7 @@ from flask import (
 
 from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
-from bet_tracker.live_scores import LEAGUES, LiveScores
+from bet_tracker.live_scores import LEAGUES, LiveScores, supported_league
 from bet_tracker.models import (
     Bet,
     Result,
@@ -38,6 +38,13 @@ def parse_result(value: str) -> Result:
         return Result(value)
     except ValueError:
         raise ValueError("must be pending, won, lost, or push") from None
+
+
+# Sent by the add form's sport and league menus when their text field applies
+OTHER = "__other__"
+
+# Suggested until there are bets to take sportsbooks from
+DEFAULT_BOOKS = ["DraftKings", "FanDuel", "BetMGM", "Caesars", "bet365", "Fanatics"]
 
 
 def as_date(value: str) -> date | None:
@@ -140,6 +147,8 @@ def parse_bet_form(
             value = form.get(name, "")
             if name == "timestamp":
                 value = submitted_timestamp(form)
+            elif name in ("sport", "league") and value == OTHER:
+                value = form.get(f"{name}_other", "")
             values[name] = parse(value)
         except ValueError as exc:
             errors[name] = f"{label} {exc}."
@@ -165,6 +174,23 @@ def parse_settle_form(
 def distinct(values: Iterable[str]) -> list[str]:
     """Return sorted values, treating those that differ only by case as one."""
     return sorted({value.casefold(): value for value in values}.values(), key=str.casefold)
+
+
+def sport_menu(bets: Iterable[Bet]) -> dict[str, list[str]]:
+    """Return leagues by sport: the supported ones, then others already used."""
+    menu: dict[str, list[str]] = {}
+
+    def add(sport: str, league: str) -> None:
+        known = {name.casefold(): name for name in menu}
+        leagues = menu.setdefault(known.get(sport.casefold(), sport), [])
+        if league.casefold() not in map(str.casefold, leagues):
+            leagues.append(league)
+
+    for league, info in LEAGUES.items():
+        add(info.sport, league)
+    for bet in bets:
+        add(bet.sport, bet.league)
+    return menu
 
 
 # The "show" filter's options -> filter_bets' archived argument
@@ -223,7 +249,10 @@ def create_app(
             books=distinct(bet.book for bet in all_bets),
             results=list(Result),
             show_options=list(SHOW_OPTIONS),
-            leagues=list(LEAGUES),
+            sport_menu=sport_menu(all_bets),
+            supported_league=supported_league,
+            other=OTHER,
+            book_suggestions=repository.distinct_books() or DEFAULT_BOOKS,
             today=date.today().isoformat(),
             **{"form": {}, "errors": {}, "row_error": None} | context,
         )
@@ -259,6 +288,17 @@ def create_app(
         """Return scores by bet ID for the pending bets matching the filters."""
         bets = apply_filters(repository.list_all(), active_filters())
         return {"scores": live_scores.for_bets(bets)}
+
+    @app.get("/api/games")
+    def games_api():
+        """Return a league's games on a date, for the add form to suggest."""
+        league = supported_league(request.args.get("league", ""))
+        day = as_date(request.args.get("date", ""))
+        if league is None:
+            return {"games": [], "error": "Unsupported league."}, 400
+        if day is None:
+            return {"games": [], "error": "Date must be YYYY-MM-DD."}, 400
+        return {"games": live_scores.suggestions(league, day)}
 
     @app.post("/bets")
     def add_bet():
@@ -302,7 +342,7 @@ def create_app(
             errors=errors,
             filters=active_filters(),
             sports=distinct(bet.sport for bet in all_bets),
-            books=distinct(bet.book for bet in all_bets),
+            book_suggestions=repository.distinct_books() or DEFAULT_BOOKS,
             results=list(Result),
             leagues=list(LEAGUES),
         )

@@ -1,4 +1,4 @@
-"""Best-effort live scores for pending bets, from ESPN's public scoreboards.
+"""Best-effort games and live scores, from ESPN's public scoreboards.
 
 Only a league and a date are ever sent to ESPN. Every failure (offline, slow, or
 unexpected data) means "no score" rather than an error.
@@ -31,6 +31,10 @@ class League:
     periods: int = 0  # Periods in regulation time
     college: bool = False
     group: int | None = None  # Asks for every college game, not only ranked teams
+
+    @property
+    def sport(self) -> str:
+        return self.path.partition("/")[0].capitalize()
 
 
 LEAGUES = {
@@ -87,6 +91,7 @@ class Game:
     time_known: bool
     state: str  # "live", "scheduled", "final", or "other" (postponed, canceled)
     detail: str  # E.g. "Q3 4:12", "Final/OT", or "Postponed"
+    neutral: bool = False  # Played at a neutral site
 
 
 # --- Reading ESPN's data ---
@@ -138,6 +143,7 @@ def parse_game(event: dict, league: str) -> Game:
         time_known=competition.get("timeValid", True),
         state=state,
         detail=detail,
+        neutral=competition.get("neutralSite", False),
     )
 
 
@@ -155,13 +161,17 @@ def parse_scoreboard(data: dict, league: str) -> list[Game]:
 # --- Matching bets to games ---
 
 
-def league_key(bet: Bet) -> str | None:
-    """Return the bet's key in LEAGUES, or None if its league isn't supported."""
-    name = re.sub(r"[^A-Z]", "", bet.league.upper())
+def supported_league(league: str, sport: str = "") -> str | None:
+    """Return a league's key in LEAGUES, or None if it isn't supported."""
+    name = re.sub(r"[^A-Z]", "", league.upper())
     if name == "NCAA":  # Ambiguous without the sport
-        name += re.sub(r"[^A-Z]", "", bet.sport.upper())
+        name += re.sub(r"[^A-Z]", "", sport.upper())
     name = LEAGUE_ALIASES.get(name, name)
     return name if name in LEAGUES else None
+
+
+def league_key(bet: Bet) -> str | None:
+    return supported_league(bet.league, bet.sport)
 
 
 def normalize(name: str) -> str:
@@ -222,9 +232,9 @@ def is_team(side: str, team: Team, college: bool) -> bool:
     return False
 
 
-def find_game(bet: Bet, games: Iterable[Game], college: bool = False) -> Game | None:
-    """Return the game a bet is on, or None if there's no match or it's ambiguous."""
-    sides = event_teams(bet.event)
+def find_game(event: str, games: Iterable[Game], college: bool = False) -> Game | None:
+    """Return the game an event names, or None if there's no match or it's ambiguous."""
+    sides = event_teams(event)
     if sides is None:
         return None
     first, second = sides
@@ -244,6 +254,27 @@ def find_game(bet: Bet, games: Iterable[Game], college: bool = False) -> Game | 
         found = sorted((g for g in matches if g.state == state), key=lambda g: g.start)
         if found:
             return found[-1] if state == "final" else found[0]
+    return None
+
+
+def matchup(game: Game, games: list[Game], college: bool = False) -> str | None:
+    """Return a short event name that find_game matches back to this game's teams.
+
+    Returns None if no name does, such as while the teams are undecided.
+    """
+    home, away = game.home, game.away
+    short = "location" if college else "nickname"  # Colleges share nicknames
+    for name in (short, "display_name", "abbreviation"):
+        event = (
+            f"{getattr(away, name)} {'vs' if game.neutral else '@'} {getattr(home, name)}"
+        )
+        found = find_game(event, games, college)
+        # Compare teams, as find_game may choose the other game of a doubleheader.
+        if found and {found.home.display_name, found.away.display_name} == {
+            home.display_name,
+            away.display_name,
+        }:
+            return event
     return None
 
 
@@ -323,6 +354,26 @@ class LiveScores:
             self._cache[key] = (now + CACHE_SECONDS, games)
         return games
 
+    def suggestions(self, league: str, day: date) -> list[dict[str, str]]:
+        """Return a day's games to choose from: live, then upcoming, then finished."""
+        games = self.games(league, day)
+        order = ("live", "scheduled", "final", "other")
+        choices = []
+        for game in sorted(games, key=lambda g: (order.index(g.state), g.start)):
+            if event := matchup(game, games, LEAGUES[league].college):
+                description = describe_game(game, day)
+                choices.append(
+                    {
+                        "matchup": event,
+                        "away": game.away.display_name,
+                        "home": game.home.display_name,
+                        "start": game.start.isoformat(),
+                        "state": game.state,
+                        "status": description["text"],
+                    }
+                )
+        return choices
+
     def for_bets(self, bets: Iterable[Bet]) -> dict[int, dict[str, str]]:
         """Return a description of the game for each pending bet that matches one."""
         keys = {
@@ -340,6 +391,6 @@ class LiveScores:
         scores = {}
         for bet_id, (bet, key) in keys.items():
             league, day = key
-            if game := find_game(bet, games[key], LEAGUES[league].college):
+            if game := find_game(bet.event, games[key], LEAGUES[league].college):
                 scores[bet_id] = describe_game(game, day)
         return scores

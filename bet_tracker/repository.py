@@ -147,6 +147,22 @@ class BetRepository:
             cursor = conn.execute("DELETE FROM bets WHERE id = ?", (bet_id,))
         return cursor.rowcount == 1
 
+    def distinct_books(self) -> list[str]:
+        """Return each sportsbook used, archived bets included, most used first.
+
+        Names that differ only by case count as one, in their latest spelling.
+        """
+        with closing(self._connect()) as conn:
+            # With MAX(id), SQLite takes the other columns from that latest row.
+            rows = conn.execute(
+                """
+                SELECT book, MAX(id) FROM bets
+                GROUP BY book COLLATE NOCASE
+                ORDER BY COUNT(*) DESC, book COLLATE NOCASE
+                """
+            )
+            return [row["book"] for row in rows]
+
     def list_all(self) -> list[Bet]:
         """Return every bet, archived ones included, oldest first."""
         with closing(self._connect()) as conn:

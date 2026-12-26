@@ -43,7 +43,9 @@ the same `bets.db` as the CLI, so you can switch between them freely.
   Use Show to switch between active, archived, and all bets.
 - **Export CSV:** downloads `bets.csv` with the bets that match the current filters.
 - **Add a bet:** choose "+ Add Bet" to open the form. It follows the same rules as `add`, but asks only for
-  a date, which defaults to today.
+  a date, which defaults to today. Choose a sport and league to see that day's games, then click one to
+  fill in the event. Pick Other to type any sport or league, and type any event you like. Sportsbooks
+  you've used before are suggested, most used first.
 - **Live scores:** pending bets show the game's score, final, or start time when it can be found (see below).
 - **Settle or update a bet:** set the result and closing odds in its row, then press Save. Clearing the
   closing odds removes them. You can save closing odds while a bet is still pending.
@@ -64,7 +66,7 @@ when all of these are true:
 - **Date** is the day of the game, not the day you placed the bet.
 - **Event** names both teams, such as `Celtics vs Knicks` or `NYK @ BOS`.
 
-Scores load after the page and are remembered for a minute; press Refresh scores to check again. If nothing
+Events filled in from the add form's game list always match. Scores load after the page and are remembered for a minute; press Refresh scores to check again. If nothing
 matches, more than one game could match, or you're offline, no score is shown. Only the league and date are
 sent to ESPN, never your bets. These endpoints are unofficial, so ESPN could change them. Scores are for
 information only: they never settle a bet.

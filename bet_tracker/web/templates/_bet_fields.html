@@ -11,14 +11,48 @@
 </div>
 {% endmacro %}
 
+{# A menu whose last option, Other, reveals a text field (by CSS, so without a script).
+   groups holds the options: a list, or a dict of lists for options grouped by sport. #}
+{% macro menu(name, label, groups) %}
+{% set value = form.get(name, "") %}
+{% set match = namespace(found=false) %}
+<div class="field">
+  <label for="{{ name }}">{{ label }}</label>
+  <select id="{{ name }}" name="{{ name }}" autocomplete="off"
+    {%- if errors[name] %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}>
+    <option value="">Choose a {{ label|lower }}</option>
+    {% if groups is mapping %}
+    {% for sport, options in groups.items() %}
+    <optgroup label="{{ sport }}">
+      {% for option in options %}
+      {% set selected = option|lower == value|lower and sport|lower == form.get("sport", "")|lower %}
+      {% if selected %}{% set match.found = true %}{% endif %}
+      <option value="{{ option }}"{% if supported_league(option, sport) %} data-games="{{ supported_league(option, sport) }}"{% endif %}
+        {{- " selected" if selected }}>{{ option }}</option>
+      {% endfor %}
+    </optgroup>
+    {% endfor %}
+    {% else %}
+    {% for option in groups %}
+    {% if option|lower == value|lower %}{% set match.found = true %}{% endif %}
+    <option value="{{ option }}"{{ " selected" if option|lower == value|lower }}>{{ option }}</option>
+    {% endfor %}
+    {% endif %}
+    <option value="{{ other }}"{{ " selected" if value and not match.found }}>Other…</option>
+  </select>
+  <input class="custom" name="{{ name }}_other" aria-label="Other {{ label|lower }}" placeholder="Type a {{ label|lower }}"
+    value="{{ form.get(name ~ '_other', '') if value in ('', other) or match.found else value }}" autocomplete="off">
+  {% if errors[name] %}<p class="error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
+</div>
+{% endmacro %}
+
+{% if editing %}
 {{ field("sport", "Sport", "Basketball", list="sports") }}
 {{ field("league", "League", "NBA", list="leagues") }}
-{{ field("event", "Event", "Lakers @ Celtics") }}
-{{ field("pick", "Pick", "Celtics -4.5", hint="Team, total, or player prop, e.g. Tatum over 27.5 points") }}
-{{ field("book", "Book", "DraftKings", list="books") }}
-{{ field("line", "Line", "-4.5", hint="Spread, total, or prop number; for a moneyline, the price") }}
-{{ field("american_odds", "Odds (American)", "-110") }}
-{{ field("stake", "Stake ($)", "25.00") }}
+{% else %}
+{{ menu("sport", "Sport", sport_menu|list) }}
+{{ menu("league", "League", sport_menu) }}
+{% endif %}
 {# Adding submits the date as the timestamp. Editing also sends the original time,
    hidden, so that changing the date keeps it. #}
 {% set date_name = "date" if editing else "timestamp" %}
@@ -31,6 +65,19 @@
   {% if errors["timestamp"] %}<p class="error" id="date-error">{{ errors["timestamp"] }}</p>
   {% else %}<p class="hint">Use the game date to see live scores</p>{% endif %}
 </div>
+{{ field("event", "Event", "Lakers @ Celtics") }}
+{% if not editing %}
+{# Filled by app.js with the day's games for the chosen league. #}
+<div id="games" data-url="{{ url_for('games_api') }}" role="group" aria-labelledby="games-label" hidden>
+  <p class="hint" id="games-label">Games on this date. Choose one to fill in the event, or type to narrow the list.</p>
+  <div class="games"></div>
+</div>
+{% endif %}
+{{ field("pick", "Pick", "Celtics -4.5", hint="Team, total, or player prop, e.g. Tatum over 27.5 points") }}
+{{ field("book", "Book", "DraftKings", list="books") }}
+{{ field("line", "Line", "-4.5", hint="Spread, total, or prop number; for a moneyline, the price") }}
+{{ field("american_odds", "Odds (American)", "-110") }}
+{{ field("stake", "Stake ($)", "25.00") }}
 <div class="field">
   <label for="result">Result</label>
   <select id="result" name="result">
@@ -43,6 +90,8 @@
 {% if editing %}
 {{ field("closing_odds", "Closing odds (optional)", hint="Clear to remove") }}
 {% endif %}
+{% if editing %}
 <datalist id="sports">{% for sport in sports %}<option value="{{ sport }}">{% endfor %}</datalist>
 <datalist id="leagues">{% for league in leagues %}<option value="{{ league }}">{% endfor %}</datalist>
-<datalist id="books">{% for book in books %}<option value="{{ book }}">{% endfor %}</datalist>
+{% endif %}
+<datalist id="books">{% for book in book_suggestions %}<option value="{{ book }}">{% endfor %}</datalist>
