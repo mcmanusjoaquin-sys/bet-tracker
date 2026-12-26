@@ -3,7 +3,7 @@
 import secrets
 import sqlite3
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import date, datetime
 
 from flask import (
     Flask,
@@ -18,6 +18,7 @@ from flask import (
 
 from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
+from bet_tracker.live_scores import LEAGUES, LiveScores
 from bet_tracker.models import (
     Bet,
     Result,
@@ -39,6 +40,25 @@ def parse_result(value: str) -> Result:
         raise ValueError("must be pending, won, lost, or push") from None
 
 
+def as_date(value: str) -> date | None:
+    """Return the date if the value has no time part, otherwise None."""
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def parse_new_timestamp(value: str) -> datetime:
+    """Parse a new bet's date or full timestamp.
+
+    Blank or today's date means now, which keeps today's bets in the order they
+    were added. Any other date on its own means midnight.
+    """
+    if not value.strip() or as_date(value) == date.today():
+        return now()
+    return parse_timestamp(value)
+
+
 # Field name -> (label used in error messages, parser)
 BET_FIELDS = {
     "sport": ("Sport", parse_text),
@@ -49,13 +69,13 @@ BET_FIELDS = {
     "line": ("Line", parse_text),
     "american_odds": ("Odds", parse_odds),
     "stake": ("Stake", parse_stake),
-    "timestamp": ("Timestamp", lambda v: parse_timestamp(v) if v.strip() else now()),
+    "timestamp": ("Timestamp", parse_new_timestamp),
     "result": ("Result", lambda v: parse_result(v or Result.PENDING)),
 }
 
 
 def picker_time(bet: Bet) -> datetime:
-    """Return the bet's time as a date picker holds it: to the second, no offset."""
+    """Return the bet's time as the edit form holds it: to the second, no offset."""
     return bet.timestamp.replace(tzinfo=None, microsecond=0)
 
 
@@ -63,8 +83,10 @@ def edit_fields(current: Bet) -> dict:
     """Return BET_FIELDS adjusted for editing: no blank defaults, plus closing odds."""
 
     def parse_edited_timestamp(value: str) -> datetime:
+        if as_date(value) == current.timestamp.date():
+            return current.timestamp
         timestamp = parse_timestamp(parse_text(value))
-        # The picker drops the UTC offset, so keep the original time if unchanged.
+        # The form drops the UTC offset, so keep the original time if unchanged.
         if timestamp == parse_timestamp(picker_time(current)):
             return current.timestamp
         return timestamp
@@ -83,8 +105,23 @@ def edit_form_values(bet: Bet) -> dict[str, str]:
         **{name: str(getattr(bet, name)) for name in BET_FIELDS},
         "american_odds": f"{bet.american_odds:+d}",
         "timestamp": picker_time(bet).isoformat(),
+        "date": bet.timestamp.date().isoformat(),
         "closing_odds": "" if closing is None else f"{closing:+d}",
     }
+
+
+def submitted_timestamp(form: Mapping[str, str]) -> str:
+    """Return the timestamp to parse, applying the edit form's date field if sent.
+
+    That form shows only the date and carries the time in a hidden field, so that
+    changing the date keeps the time.
+    """
+    timestamp = form.get("timestamp", "")
+    if "date" not in form:
+        return timestamp
+    day = form["date"].strip()
+    _, separator, time = timestamp.partition("T")
+    return f"{day}{separator}{time}" if day else ""
 
 
 def parse_bet_form(
@@ -100,7 +137,10 @@ def parse_bet_form(
     fields = edit_fields(current) if current else BET_FIELDS
     for name, (label, parse) in fields.items():
         try:
-            values[name] = parse(form.get(name, ""))
+            value = form.get(name, "")
+            if name == "timestamp":
+                value = submitted_timestamp(form)
+            values[name] = parse(value)
         except ValueError as exc:
             errors[name] = f"{label} {exc}."
     return (None if errors else Bet(**values)), errors
@@ -155,7 +195,10 @@ def apply_filters(bets: Iterable[Bet], filters: Mapping[str, str]) -> list[Bet]:
     )
 
 
-def create_app(repository: BetRepository) -> Flask:
+def create_app(
+    repository: BetRepository, live_scores: LiveScores | None = None
+) -> Flask:
+    live_scores = live_scores or LiveScores()
     app = Flask(__name__)
     app.config.update(
         SECRET_KEY=secrets.token_hex(),  # Signs one-time flash messages only
@@ -180,6 +223,8 @@ def create_app(repository: BetRepository) -> Flask:
             books=distinct(bet.book for bet in all_bets),
             results=list(Result),
             show_options=list(SHOW_OPTIONS),
+            leagues=list(LEAGUES),
+            today=date.today().isoformat(),
             **{"form": {}, "errors": {}, "row_error": None} | context,
         )
         return page, status
@@ -208,6 +253,12 @@ def create_app(repository: BetRepository) -> Flask:
         bets = apply_filters(repository.list_all(), active_filters())
         headers = {"Content-Disposition": 'attachment; filename="bets.csv"'}
         return Response(to_csv(bets), mimetype="text/csv", headers=headers)
+
+    @app.get("/api/live-scores")
+    def live_scores_api():
+        """Return scores by bet ID for the pending bets matching the filters."""
+        bets = apply_filters(repository.list_all(), active_filters())
+        return {"scores": live_scores.for_bets(bets)}
 
     @app.post("/bets")
     def add_bet():
@@ -253,6 +304,7 @@ def create_app(repository: BetRepository) -> Flask:
             sports=distinct(bet.sport for bet in all_bets),
             books=distinct(bet.book for bet in all_bets),
             results=list(Result),
+            leagues=list(LEAGUES),
         )
         return page, 400 if errors else 200
 

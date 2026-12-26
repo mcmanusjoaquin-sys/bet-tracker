@@ -1,0 +1,345 @@
+"""Best-effort live scores for pending bets, from ESPN's public scoreboards.
+
+Only a league and a date are ever sent to ESPN. Every failure (offline, slow, or
+unexpected data) means "no score" rather than an error.
+"""
+
+import json
+import re
+import threading
+import time
+import unicodedata
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import date, datetime
+from http.client import HTTPException
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+from bet_tracker.models import Bet, Result
+
+BASE_URL = "https://site.api.espn.com/apis/site/v2/sports"
+TIMEOUT_SECONDS = 4
+CACHE_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class League:
+    path: str
+    period: str = ""  # Prefix for a period number, e.g. "Q" for Q3
+    periods: int = 0  # Periods in regulation time
+    college: bool = False
+    group: int | None = None  # Asks for every college game, not only ranked teams
+
+
+LEAGUES = {
+    "NBA": League("basketball/nba", "Q", 4),
+    "NFL": League("football/nfl", "Q", 4),
+    "MLB": League("baseball/mlb"),
+    "NHL": League("hockey/nhl", "P", 3),
+    "NCAAB": League("basketball/mens-college-basketball", "H", 2, True, 50),
+    "NCAAF": League("football/college-football", "Q", 4, True, 80),
+}
+LEAGUE_ALIASES = {
+    "NCAAM": "NCAAB",
+    "NCAAMB": "NCAAB",
+    "CBB": "NCAAB",
+    "NCAABASKETBALL": "NCAAB",
+    "COLLEGEBASKETBALL": "NCAAB",
+    "NCAAFB": "NCAAF",
+    "CFB": "NCAAF",
+    "NCAAFOOTBALL": "NCAAF",
+    "COLLEGEFOOTBALL": "NCAAF",
+}
+# Common names that ESPN doesn't use, already normalized
+TEAM_ALIASES = {
+    "sixers": "76ers",
+    "niners": "49ers",
+    "cavs": "cavaliers",
+    "mavs": "mavericks",
+    "wolves": "timberwolves",
+    "blazers": "trail blazers",
+    "pats": "patriots",
+    "bucs": "buccaneers",
+    "dbacks": "diamondbacks",
+    "d backs": "diamondbacks",
+    "was": "wsh",
+    "cws": "chw",
+}
+
+
+@dataclass(frozen=True)
+class Team:
+    abbreviation: str
+    location: str
+    nickname: str
+    display_name: str
+    short_name: str
+    score: str
+
+
+@dataclass(frozen=True)
+class Game:
+    home: Team
+    away: Team
+    start: datetime
+    time_known: bool
+    state: str  # "live", "scheduled", "final", or "other" (postponed, canceled)
+    detail: str  # E.g. "Q3 4:12", "Final/OT", or "Postponed"
+
+
+# --- Reading ESPN's data ---
+
+
+def fetch_scoreboard(league: str, day: date) -> dict:
+    """Download one league's scoreboard for one day."""
+    info = LEAGUES[league]
+    query = {"dates": f"{day:%Y%m%d}", "limit": 500}
+    if info.group:
+        query["groups"] = info.group
+    url = f"{BASE_URL}/{info.path}/scoreboard?{urlencode(query)}"
+    with urlopen(url, timeout=TIMEOUT_SECONDS) as response:
+        return json.load(response)
+
+
+def parse_game(event: dict, league: str) -> Game:
+    """Convert an ESPN event; raises if it lacks the expected fields."""
+    competition = event["competitions"][0]
+    teams = {
+        side["homeAway"]: Team(
+            abbreviation=side["team"]["abbreviation"],
+            location=side["team"].get("location", ""),
+            nickname=side["team"].get("name", ""),
+            display_name=side["team"]["displayName"],
+            short_name=side["team"].get("shortDisplayName", ""),
+            score=str(side.get("score", "0")),
+        )
+        for side in competition["competitors"]
+    }
+    status = competition["status"]
+    kind = status["type"]
+    detail = kind["shortDetail"]
+    if kind["state"] == "in":
+        state = "live"
+        info, period = LEAGUES[league], status.get("period", 0)
+        if kind["name"] == "STATUS_IN_PROGRESS" and 1 <= period <= info.periods:
+            detail = f"{info.period}{period} {status['displayClock']}"
+    elif kind["name"].startswith("STATUS_FINAL"):
+        state = "final"
+    elif kind["name"] == "STATUS_SCHEDULED":
+        state = "scheduled"
+    else:
+        state = "other"
+    return Game(
+        home=teams["home"],
+        away=teams["away"],
+        start=datetime.fromisoformat(event["date"]),
+        time_known=competition.get("timeValid", True),
+        state=state,
+        detail=detail,
+    )
+
+
+def parse_scoreboard(data: dict, league: str) -> list[Game]:
+    """Return the scoreboard's games, skipping any that can't be read."""
+    games = []
+    for event in data["events"]:
+        try:
+            games.append(parse_game(event, league))
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            continue
+    return games
+
+
+# --- Matching bets to games ---
+
+
+def league_key(bet: Bet) -> str | None:
+    """Return the bet's key in LEAGUES, or None if its league isn't supported."""
+    name = re.sub(r"[^A-Z]", "", bet.league.upper())
+    if name == "NCAA":  # Ambiguous without the sport
+        name += re.sub(r"[^A-Z]", "", bet.sport.upper())
+    name = LEAGUE_ALIASES.get(name, name)
+    return name if name in LEAGUES else None
+
+
+def normalize(name: str) -> str:
+    """Lowercase, drop accents, and turn punctuation into single spaces."""
+    decomposed = unicodedata.normalize("NFKD", name.casefold())
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", plain.replace("'", "")).split())
+
+
+def event_teams(event: str) -> tuple[str, str] | None:
+    """Split an event such as "Celtics vs Knicks" into its two team names."""
+    for separator in (r"\s*@\s*|\s+(?:vs?\.?|versus|at)\s+", r"\s+[-–—]\s+|\s*/\s*"):
+        sides = re.split(separator, event.strip(), flags=re.IGNORECASE)
+        if len(sides) == 2 and all(sides):
+            return sides[0], sides[1]
+    return None
+
+
+def side_names(side: str) -> set[str]:
+    """Return the names a side might mean, with and without extra detail.
+
+    "#5 Duke (Game 2)" gives "5 duke game 2" and "duke".
+    """
+    bare = re.sub(r"\s*(\(.*|,.*|:.*|\s[-–—]\s.*)$", "", side)
+    bare = re.sub(r"^\s*(?:#|no\.?\s*)?\d+\s+", "", bare, flags=re.IGNORECASE)
+    names = {normalize(side), normalize(bare)} - {""}
+    return names | {TEAM_ALIASES[name] for name in names if name in TEAM_ALIASES}
+
+
+def is_team(side: str, team: Team, college: bool) -> bool:
+    """Return whether one side of a bet's event names this team."""
+    abbreviation = normalize(team.abbreviation)
+    location, nickname = normalize(team.location), normalize(team.nickname)
+    known = {
+        abbreviation,
+        location,
+        nickname,
+        normalize(team.display_name),
+        normalize(team.short_name),
+    } - {""}
+
+    def is_abbreviation(text: str) -> bool:
+        # Sources differ on length, e.g. NYK or NY, GSW or GS, LA or LAL.
+        return 2 <= len(text) <= 3 and (
+            abbreviation.startswith(text) or text.startswith(abbreviation)
+        )
+
+    for name in side_names(side):
+        if name in known:
+            return True
+        if college:  # Too many similar names for looser matching
+            continue
+        if is_abbreviation(name):
+            return True
+        prefix = name.removesuffix(f" {nickname}")  # "LA Lakers", "NY Yankees"
+        if nickname and prefix != name and is_abbreviation(prefix):
+            return True
+    return False
+
+
+def find_game(bet: Bet, games: Iterable[Game], college: bool = False) -> Game | None:
+    """Return the game a bet is on, or None if there's no match or it's ambiguous."""
+    sides = event_teams(bet.event)
+    if sides is None:
+        return None
+    first, second = sides
+    matches = [
+        game
+        for game in games
+        if (is_team(first, game.home, college) and is_team(second, game.away, college))
+        or (is_team(first, game.away, college) and is_team(second, game.home, college))
+    ]
+    pairings = {
+        frozenset((game.home.display_name, game.away.display_name)) for game in matches
+    }
+    if len(pairings) != 1:
+        return None
+    # A doubleheader: prefer the game in progress, then the next, then the last.
+    for state in ("live", "scheduled", "final", "other"):
+        found = sorted((g for g in matches if g.state == state), key=lambda g: g.start)
+        if found:
+            return found[-1] if state == "final" else found[0]
+    return None
+
+
+# --- Describing games ---
+
+
+def score_text(game: Game) -> str:
+    """Return the score with the leading team first, e.g. "BOS 84–79"."""
+    home, away = game.home, game.away
+    if home.score == away.score:
+        return f"{away.abbreviation}–{home.abbreviation} {away.score}–{home.score}"
+    try:
+        home_leads = int(home.score) > int(away.score)
+    except ValueError:
+        home_leads = True
+    leader, trailer = (home, away) if home_leads else (away, home)
+    return f"{leader.abbreviation} {leader.score}–{trailer.score}"
+
+
+def start_text(game: Game, day: date) -> str:
+    """Return the local start time, with the date if it isn't the bet's date."""
+    if not game.time_known:
+        return "Start time TBD"
+    start = game.start.astimezone()
+    clock = f"{start.hour % 12 or 12}:{start:%M} {'AM' if start.hour < 12 else 'PM'}"
+    prefix = "" if start.date() == day else f"{start:%b} {start.day}, "
+    return f"Starts {prefix}{clock}"
+
+
+def describe_game(game: Game, day: date) -> dict[str, str]:
+    """Return a game's state, pill text, and longer description."""
+    matchup = f"{game.away.display_name} at {game.home.display_name}"
+    match game.state:
+        case "live":
+            text = f"LIVE · {score_text(game)} ({game.detail})"
+        case "final":
+            text = f"{game.detail.upper()} · {score_text(game)}"
+        case "scheduled":
+            text = start_text(game, day)
+        case _:
+            text = game.detail
+    if game.state in ("live", "final"):
+        matchup = (
+            f"{game.away.display_name} {game.away.score}"
+            f" at {game.home.display_name} {game.home.score}"
+        )
+    return {"state": game.state, "text": text, "title": matchup}
+
+
+class LiveScores:
+    """Looks up scores, remembering each league and date for a short time."""
+
+    def __init__(
+        self,
+        fetch: Callable[[str, date], dict] = fetch_scoreboard,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._fetch = fetch
+        self._clock = clock
+        self._cache: dict[tuple[str, date], tuple[float, list[Game]]] = {}
+        self._lock = threading.Lock()  # Flask serves requests on several threads
+
+    def games(self, league: str, day: date) -> list[Game]:
+        """Return a day's games, or an empty list if they can't be fetched."""
+        key = (league, day)
+        with self._lock:
+            expires, games = self._cache.get(key, (0.0, []))
+            if self._clock() < expires:
+                return games
+        try:
+            games = parse_scoreboard(self._fetch(league, day), league)
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            return []  # Not cached, so the next request tries again
+        with self._lock:
+            now = self._clock()
+            self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
+            self._cache[key] = (now + CACHE_SECONDS, games)
+        return games
+
+    def for_bets(self, bets: Iterable[Bet]) -> dict[int, dict[str, str]]:
+        """Return a description of the game for each pending bet that matches one."""
+        keys = {
+            bet.id: (bet, (league, bet.timestamp.date()))
+            for bet in bets
+            if bet.result == Result.PENDING
+            and (league := league_key(bet))
+            and event_teams(bet.event)
+        }
+        boards = list({key for _, key in keys.values()})
+        if not boards:
+            return {}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            games = dict(zip(boards, pool.map(lambda key: self.games(*key), boards)))
+        scores = {}
+        for bet_id, (bet, key) in keys.items():
+            league, day = key
+            if game := find_game(bet, games[key], LEAGUES[league].college):
+                scores[bet_id] = describe_game(game, day)
+        return scores

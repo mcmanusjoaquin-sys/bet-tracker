@@ -24,6 +24,15 @@
 {% endmacro %}
 
 {% block content %}
+{# The toggle is positioned in the page header by the stylesheet. #}
+<details class="add-bet" {{ "open" if errors }}>
+  <summary><span class="when-closed">+ Add Bet</span><span class="when-open">Close</span></summary>
+  <form method="post" action="{{ url_for('add_bet', **filters) }}" class="panel bet-form">
+    {% include "_bet_fields.html" %}
+    <div class="actions"><button class="primary">Save bet</button></div>
+  </form>
+</details>
+
 <dl class="cards">
   {{ card("Total bets", summary.total) }}
   {{ card("Record (W-L-P)", "%d-%d-%d"|format(summary.won, summary.lost, summary.push),
@@ -35,14 +44,6 @@
   {{ card("Average CLV", summary.average_clv|percent,
           "%d with closing odds"|format(summary.clv_count), tone(summary.average_clv)) }}
 </dl>
-
-<details class="panel" {{ "open" if errors or not bet_count }}>
-  <summary>Add a bet</summary>
-  <form method="post" action="{{ url_for('add_bet', **filters) }}" class="bet-form">
-    {% include "_bet_fields.html" %}
-    <div class="actions"><button class="primary">Save bet</button></div>
-  </form>
-</details>
 
 <section class="panel">
   <div class="toolbar">
@@ -60,77 +61,83 @@
       </label>
       <noscript><button>Apply</button></noscript>
       {% if filters %}<a href="{{ url_for('index') }}">Clear</a>{% endif %}
+      <button type="button" id="refresh-scores" data-url="{{ url_for('live_scores_api', **filters) }}"
+        title="Scores update at most once a minute" hidden>Refresh scores</button>
       <a class="button" href="{{ url_for('export_csv', **filters) }}">Export CSV</a>
     </form>
   </div>
 
   {% if bets %}
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th class="num">ID</th><th>Date</th><th>Sport</th><th>Event</th><th>Pick</th><th>Book</th>
-          <th class="num">Line</th><th class="num">Odds</th><th>Closing odds</th>
-          <th class="num">Stake</th><th>Result</th><th class="num">P&amp;L</th><th class="num">CLV</th>
-          <th><span class="sr-only">Actions</span></th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for bet in bets %}
-        {% set error = row_error if row_error and row_error.id == bet.id else none %}
-        {% set result = error.form.get("result") if error else bet.result.value %}
-        {% set closing = error.form.get("closing_odds", "") if error
-           else "%+d"|format(bet.closing_odds) if bet.closing_odds is not none else "" %}
-        {% set form_id = "settle-%d"|format(bet.id) %}
-        <tr id="bet-{{ bet.id }}"{% if bet.archived %} class="archived"{% endif %}>
-          <td class="num muted">{{ bet.id }}</td>
-          <td class="nowrap">{{ bet.timestamp.strftime("%Y-%m-%d") }}</td>
-          <td>{{ bet.sport }}</td>
-          <td class="text">{{ bet.event }}</td>
-          <td class="text strong">{{ bet.pick }}</td>
-          <td>{{ bet.book }}</td>
-          <td class="num">{{ bet.line }}</td>
-          <td class="num">{{ "%+d"|format(bet.american_odds) }}</td>
-          <td><input form="{{ form_id }}" name="closing_odds" value="{{ closing }}" class="odds"
-            autocomplete="off" aria-label="Closing odds for bet {{ bet.id }}"
-            {%- if error %} aria-describedby="{{ form_id }}-error"{% endif %}></td>
-          <td class="num">${{ "{:,.2f}".format(bet.stake) }}</td>
-          <td><select form="{{ form_id }}" name="result" class="{{ bet.result.value }}" autocomplete="off"
-            aria-label="Result for bet {{ bet.id }}">
-            {% for option in results if option != "pending" or bet.result == "pending" %}
-            <option value="{{ option }}" {{ "selected" if option == result }}>{{ option|capitalize }}</option>
-            {% endfor %}
-          </select></td>
-          <td class="num {{ tone(bet|profit) }}">{{ bet|profit|money }}</td>
-          <td class="num {{ tone(bet|clv) }}">{{ bet|clv|percent }}</td>
-          <td><div class="row-actions">
-            <form id="{{ form_id }}" method="post"
-              action="{{ url_for('settle_bet', bet_id=bet.id, **filters) }}">
-              <button aria-label="Save bet {{ bet.id }}">Save</button>
-            </form>
-            <a href="{{ url_for('edit_bet', bet_id=bet.id, **filters) }}" aria-label="Edit bet {{ bet.id }}">Edit</a>
-            {% set action = "unarchive" if bet.archived else "archive" %}
-            <form method="post" action="{{ url_for('set_archived', bet_id=bet.id, archived=not bet.archived, **filters) }}">
-              <button class="link" aria-label="{{ action|capitalize }} bet {{ bet.id }}">{{ action|capitalize }}</button>
-            </form>
-            <form method="post" action="{{ url_for('delete_bet', bet_id=bet.id, **filters) }}"
-              data-confirm="Delete bet #{{ bet.id }} ({{ bet.pick }})? This can't be undone."
-              onsubmit="return confirm(this.dataset.confirm)">
-              <button class="link danger" aria-label="Delete bet {{ bet.id }}">Delete</button>
-            </form>
-          </div></td>
-        </tr>
-        {% if error %}
-        <tr class="row-error"><td colspan="14">
-          <p class="error" id="{{ form_id }}-error" role="alert">Bet #{{ bet.id }} not saved. {{ error.message }}</p>
-        </td></tr>
-        {% endif %}
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+  {# Each bet is a tbody of two rows: the pick, then its details below it. The other
+     cells span both. On narrow screens the stylesheet turns each tbody into a card,
+     labelled from data-label. #}
+  <table>
+    <thead>
+      <tr>
+        <th>Date</th><th>Bet</th><th>Book</th><th class="num">Odds / line</th>
+        <th class="num">Closing</th><th class="num">Stake</th><th>Result</th>
+        <th class="num">P&amp;L</th><th class="num">CLV</th><th><span class="sr-only">Actions</span></th>
+      </tr>
+    </thead>
+    {% for bet in bets %}
+    {% set error = row_error if row_error and row_error.id == bet.id else none %}
+    {% set result = error.form.get("result") if error else bet.result.value %}
+    {% set closing = error.form.get("closing_odds", "") if error
+       else "%+d"|format(bet.closing_odds) if bet.closing_odds is not none else "" %}
+    {% set form_id = "settle-%d"|format(bet.id) %}
+    <tbody id="bet-{{ bet.id }}" class="bet{{ " archived" if bet.archived }}">
+      <tr>
+        <td rowspan="2" class="date">{{ bet.timestamp.strftime("%Y-%m-%d") }}<span class="sub">#{{ bet.id }}</span></td>
+        <td class="pick">{{ bet.pick }}</td>
+        <td rowspan="2" class="book" data-label="Book">{{ bet.book }}</td>
+        <td rowspan="2" class="num" data-label="Odds / line">{{ "%+d"|format(bet.american_odds) }}<span class="sub line">{{ bet.line }}</span></td>
+        <td rowspan="2" class="num" data-label="Closing"><input form="{{ form_id }}" name="closing_odds" value="{{ closing }}" class="odds"
+          autocomplete="off" aria-label="Closing odds for bet {{ bet.id }}"
+          {%- if error %} aria-invalid="true" aria-describedby="{{ form_id }}-error"{% endif %}></td>
+        <td rowspan="2" class="num" data-label="Stake">${{ "{:,.2f}".format(bet.stake) }}</td>
+        <td rowspan="2" data-label="Result"><select form="{{ form_id }}" name="result" class="pill result" autocomplete="off"
+          aria-label="Result for bet {{ bet.id }}">
+          {% for option in results if option != "pending" or bet.result == "pending" %}
+          <option value="{{ option }}" {{ "selected" if option == result }}>{{ option|capitalize }}</option>
+          {% endfor %}
+        </select></td>
+        <td rowspan="2" class="num {{ tone(bet|profit) }}" data-label="P&amp;L">{{ bet|profit|money }}</td>
+        <td rowspan="2" class="num {{ tone(bet|clv) }}" data-label="CLV">{{ bet|clv|percent }}</td>
+        <td rowspan="2" class="row-actions"><div>
+          <form id="{{ form_id }}" method="post"
+            action="{{ url_for('settle_bet', bet_id=bet.id, **filters) }}">
+            <button class="save" aria-label="Save bet {{ bet.id }}">Save</button>
+          </form>
+          <details class="menu" name="row-menu">
+            <summary aria-label="More actions for bet {{ bet.id }}">⋯</summary>
+            <div>
+              <a href="{{ url_for('edit_bet', bet_id=bet.id, **filters) }}">Edit</a>
+              <form method="post" action="{{ url_for('set_archived', bet_id=bet.id, archived=not bet.archived, **filters) }}">
+                <button>{{ "Unarchive" if bet.archived else "Archive" }}</button>
+              </form>
+              <form method="post" action="{{ url_for('delete_bet', bet_id=bet.id, **filters) }}"
+                data-confirm="Delete bet #{{ bet.id }} ({{ bet.pick }})? This can't be undone."
+                onsubmit="return confirm(this.dataset.confirm)">
+                <button class="danger">Delete</button>
+              </form>
+            </div>
+          </details>
+        </div></td>
+      </tr>
+      <tr>
+        <td class="details">{{ bet.event }} · {{ bet.sport }}/{{ bet.league }}
+          {%- if bet.result == "pending" %} <span class="pill score" data-bet-id="{{ bet.id }}" hidden></span>{% endif %}</td>
+      </tr>
+      {% if error %}
+      <tr><td colspan="10" class="row-error">
+        <p class="error" id="{{ form_id }}-error" role="alert">Bet #{{ bet.id }} not saved. {{ error.message }}</p>
+      </td></tr>
+      {% endif %}
+    </tbody>
+    {% endfor %}
+  </table>
   {% else %}
-  <p class="empty">{{ "No bets match these filters." if bet_count else "No bets yet. Add your first one above." }}</p>
+  <p class="empty">{{ "No bets match these filters." if bet_count else "No bets yet. Choose “+ Add Bet” to log your first one." }}</p>
   {% endif %}
 </section>
 {% endblock %}

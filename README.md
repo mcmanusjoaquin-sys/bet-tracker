@@ -42,15 +42,32 @@ the same `bets.db` as the CLI, so you can switch between them freely.
 - **Dashboard:** summary cards and active bets, newest first. The sport, book, and result filters apply to both.
   Use Show to switch between active, archived, and all bets.
 - **Export CSV:** downloads `bets.csv` with the bets that match the current filters.
-- **Add a bet:** follows the same rules as `add`. A blank timestamp means now.
+- **Add a bet:** choose "+ Add Bet" to open the form. It follows the same rules as `add`, but asks only for
+  a date, which defaults to today.
+- **Live scores:** pending bets show the game's score, final, or start time when it can be found (see below).
 - **Settle or update a bet:** set the result and closing odds in its row, then press Save. Clearing the
   closing odds removes them. You can save closing odds while a bet is still pending.
-- **Edit or delete a bet:** Edit opens a form with every field, where you can also set the result back to
-  pending. Delete asks for confirmation first.
-- **Archive or unarchive a bet:** hides it from the active view, or brings it back.
+- **Edit or delete a bet:** both are in the row's ⋯ menu. Edit opens a form with every field, where you can
+  also set the result back to pending. Changing the date keeps the original time. Delete asks for
+  confirmation first.
+- **Archive or unarchive a bet:** also in the ⋯ menu; hides it from the active view, or brings it back.
 
 If port 5000 is taken (on macOS, AirPlay Receiver often uses it), pick another with `--port 8000`.
 The server only accepts connections from your own computer. It has no login, so don't expose it to a network.
+
+### Live scores
+
+The dashboard looks up pending bets on ESPN's public scoreboards; no API key is needed. A bet gets a score
+when all of these are true:
+
+- **League** is NBA, NFL, MLB, NHL, NCAAB, or NCAAF.
+- **Date** is the day of the game, not the day you placed the bet.
+- **Event** names both teams, such as `Celtics vs Knicks` or `NYK @ BOS`.
+
+Scores load after the page and are remembered for a minute; press Refresh scores to check again. If nothing
+matches, more than one game could match, or you're offline, no score is shown. Only the league and date are
+sent to ESPN, never your bets. These endpoints are unofficial, so ESPN could change them. Scores are for
+information only: they never settle a bet.
 
 ### Settling bets
 
