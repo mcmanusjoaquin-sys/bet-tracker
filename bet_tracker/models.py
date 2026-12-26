@@ -6,6 +6,9 @@ from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 
 
+MAX_ODDS = 2**63 - 1  # The largest integer SQLite can store
+
+
 class Result(StrEnum):
     PENDING = "pending"
     WON = "won"
@@ -27,6 +30,8 @@ def parse_odds(value: str | int) -> int:
         raise ValueError("must be a whole number, e.g. -150 or +120") from None
     if abs(odds) < 100:
         raise ValueError("must be -100 or lower, or +100 or higher")
+    if abs(odds) > MAX_ODDS:
+        raise ValueError("is too large")
     return odds
 
 
@@ -53,7 +58,10 @@ def parse_timestamp(value: str | datetime) -> datetime:
             value = datetime.fromisoformat(value.strip())
         except ValueError:
             raise ValueError("must be ISO 8601, e.g. 2026-01-31T19:30:00") from None
-    return value if value.tzinfo else value.astimezone()
+    try:
+        return value if value.tzinfo else value.astimezone()
+    except (OverflowError, OSError):
+        raise ValueError("is out of range") from None
 
 
 def now() -> datetime:

@@ -1,0 +1,123 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f5f6f8, #14161a);
+  --surface: light-dark(#fff, #1d2025);
+  --text: light-dark(#1b1f24, #e8eaed);
+  --muted: light-dark(#5c6570, #9ba3ae);
+  --border: light-dark(#dde1e6, #343941);
+  --accent: light-dark(#1f5fbf, #8ab4f8);
+  --on-accent: light-dark(#fff, #14161a);
+  --positive: light-dark(#127a3e, #6dd58c);
+  --negative: light-dark(#b3261e, #f59b93);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.45 system-ui, sans-serif;
+}
+
+header, main { max-width: 1440px; margin: 0 auto; padding: 0 24px; }
+header { padding-top: 20px; padding-bottom: 16px; }
+header a { color: inherit; font-size: 20px; font-weight: 650; text-decoration: none; }
+main { padding-bottom: 48px; }
+h2 { margin: 0; font-size: 17px; }
+a { color: var(--accent); }
+
+.note, .muted, .hint { color: var(--muted); }
+.note, .hint { font-size: 13px; font-weight: 400; }
+.positive { color: var(--positive); }
+.negative, .error { color: var(--negative); }
+
+.panel, .card, .notice {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.panel { margin-bottom: 20px; }
+.notice { margin: 0 0 16px; padding: 10px 16px; }
+.notice.bad { border-color: var(--negative); }
+
+/* Summary cards */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin: 0 0 20px;
+}
+.card { padding: 14px 16px; }
+.card dt { color: var(--muted); font-size: 13px; }
+.card dd { margin: 0; }
+.card dd:not(.note) { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Controls */
+input, select, button {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+button { cursor: pointer; font-weight: 550; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+::placeholder { color: var(--muted); opacity: .7; }
+[aria-invalid="true"] { border-color: var(--negative); }
+
+/* Add form */
+summary { padding: 14px 16px; cursor: pointer; font-size: 17px; font-weight: 600; }
+.bet-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+  padding: 4px 16px 16px;
+}
+.field label { display: block; margin-bottom: 4px; font-size: 14px; font-weight: 550; }
+.field input, .field select { width: 100%; }
+.field p { margin: 4px 0 0; font-size: 13px; }
+.actions { grid-column: 1 / -1; }
+
+/* Filters */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.filters label { color: var(--muted); font-size: 14px; }
+.filters select { margin-left: 4px; color: var(--text); }
+
+/* Table */
+.table-wrap { position: relative; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 8px 10px; border-top: 1px solid var(--border); text-align: left; }
+th { color: var(--muted); font-size: 13px; font-weight: 550; white-space: nowrap; }
+th:first-child, td:first-child { padding-left: 16px; }
+th:last-child, td:last-child { padding-right: 16px; }
+.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.nowrap { white-space: nowrap; }
+.text { min-width: 130px; overflow-wrap: anywhere; }
+.strong { font-weight: 550; }
+td .odds { width: 80px; }
+td select.won { color: var(--positive); }
+td select.lost { color: var(--negative); }
+td option { color: var(--text); }
+.row-error td { padding-top: 0; border-top: 0; }
+.row-error p { margin: 0; }
+.empty { margin: 0; padding: 32px 16px; border-top: 1px solid var(--border); color: var(--muted); text-align: center; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+@media (max-width: 600px) {
+  header, main { padding-left: 12px; padding-right: 12px; }
+  .cards { grid-template-columns: 1fr 1fr; }
+}

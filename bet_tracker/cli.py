@@ -3,10 +3,10 @@
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from decimal import Decimal
 
 import click
 
+from bet_tracker.formatting import format_percent, format_profit
 from bet_tracker.models import (
     Bet,
     Result,
@@ -17,7 +17,7 @@ from bet_tracker.models import (
     parse_timestamp,
 )
 from bet_tracker.repository import BetRepository
-from bet_tracker.stats import clv, profit, summarize
+from bet_tracker.stats import clv, filter_bets, profit, summarize
 
 HEADERS = (
     "ID", "Date", "Sport", "Pick", "Book", "Line", "Odds", "Stake", "Result", "CLV"
@@ -32,15 +32,6 @@ def open_repository() -> Iterator[BetRepository]:
         yield BetRepository()
     except sqlite3.Error as exc:
         raise click.ClickException(f"Database error: {exc}") from exc
-
-
-def format_percent(value: Decimal | None) -> str:
-    return "-" if value is None else f"{value:+.2f}%"
-
-
-def format_profit(value: Decimal) -> str:
-    sign = "+" if value > 0 else "-" if value < 0 else ""
-    return f"{sign}${abs(value):,.2f}"
 
 
 def odds_option(
@@ -165,10 +156,7 @@ def stats(sport: str | None, book: str | None) -> None:
     """Print record, profit, ROI, and average CLV."""
     with open_repository() as repository:
         bets = repository.list_all()
-    if sport is not None:
-        bets = [b for b in bets if b.sport.casefold() == sport.strip().casefold()]
-    if book is not None:
-        bets = [b for b in bets if b.book.casefold() == book.strip().casefold()]
+    bets = filter_bets(bets, sport=sport, book=book)
     if not bets:
         click.echo("No matching bets.")
         return
@@ -192,3 +180,21 @@ def stats(sport: str | None, book: str | None) -> None:
     ]
     for label, value in rows:
         click.echo(f"{label:<17}{value}")
+
+
+@cli.command()
+@click.option(
+    "--port",
+    type=click.IntRange(1, 65535),
+    default=5000,
+    show_default=True,
+    help="Port to listen on.",
+)
+def web(port: int) -> None:
+    """Run the web UI, reachable only from this computer."""
+    from bet_tracker.web import create_app  # Only this command needs Flask
+
+    with open_repository() as repository:
+        app = create_app(repository)
+    click.echo(f"Open http://127.0.0.1:{port} (Ctrl+C to stop)")
+    app.run(host="127.0.0.1", port=port, debug=False, load_dotenv=False)

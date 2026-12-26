@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+
+{% macro tone(value) %}{{ "" if not value else "positive" if value > 0 else "negative" }}{% endmacro %}
+
+{% macro card(label, value, note="", class="") %}
+<div class="card">
+  <dt>{{ label }}</dt>
+  <dd class="{{ class }}">{{ value }}</dd>
+  {% if note %}<dd class="note">{{ note }}</dd>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro field(name, label, placeholder="", type="text", list="", hint="") %}
+<div class="field">
+  <label for="{{ name }}">{{ label }}</label>
+  <input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ form.get(name, '') }}"
+    placeholder="{{ placeholder }}" autocomplete="off"
+    {%- if list %} list="{{ list }}"{% endif %}
+    {%- if errors[name] %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}>
+  {% if errors[name] %}<p class="error" id="{{ name }}-error">{{ errors[name] }}</p>
+  {% elif hint %}<p class="hint">{{ hint }}</p>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro filter_select(name, label, options) %}
+<label>{{ label }}
+  <select name="{{ name }}" onchange="this.form.submit()">
+    <option value="">All</option>
+    {% for option in options %}
+    <option value="{{ option }}" {{ "selected" if option|lower == filters.get(name, "")|lower }}>
+      {{- option|capitalize if name == "result" else option -}}
+    </option>
+    {% endfor %}
+  </select>
+</label>
+{% endmacro %}
+
+{% block content %}
+<dl class="cards">
+  {{ card("Total bets", summary.total) }}
+  {{ card("Record (W-L-P)", "%d-%d-%d"|format(summary.won, summary.lost, summary.push),
+          "%d pending"|format(summary.pending)) }}
+  {{ card("Total staked", "${:,.2f}".format(summary.staked),
+          "${:,.2f} settled".format(summary.settled_stake)) }}
+  {{ card("Net P&L", summary.net_profit|money, class=tone(summary.net_profit)) }}
+  {{ card("ROI", summary.roi|percent, "on settled stakes", tone(summary.roi)) }}
+  {{ card("Average CLV", summary.average_clv|percent,
+          "%d with closing odds"|format(summary.clv_count), tone(summary.average_clv)) }}
+</dl>
+
+<details class="panel" {{ "open" if errors or not bet_count }}>
+  <summary>Add a bet</summary>
+  <form method="post" action="{{ url_for('add_bet', **filters) }}" class="bet-form">
+    {{ field("sport", "Sport", "Basketball", list="sports") }}
+    {{ field("league", "League", "NBA") }}
+    {{ field("event", "Event", "Lakers @ Celtics") }}
+    {{ field("pick", "Pick", "Celtics -4.5", hint="Team, total, or player prop, e.g. Tatum over 27.5 points") }}
+    {{ field("book", "Book", "DraftKings", list="books") }}
+    {{ field("line", "Line", "-4.5", hint="Spread, total, or prop number; for a moneyline, the price") }}
+    {{ field("american_odds", "Odds (American)", "-110") }}
+    {{ field("stake", "Stake ($)", "25.00") }}
+    {{ field("timestamp", "Date and time (optional)", type="datetime-local", hint="Blank means the current time") }}
+    <div class="field">
+      <label for="result">Result</label>
+      <select id="result" name="result">
+        {% for option in results %}
+        <option value="{{ option }}" {{ "selected" if option == form.get("result") }}>{{ option|capitalize }}</option>
+        {% endfor %}
+      </select>
+      {% if errors["result"] %}<p class="error">{{ errors["result"] }}</p>{% endif %}
+    </div>
+    <datalist id="sports">{% for sport in sports %}<option value="{{ sport }}">{% endfor %}</datalist>
+    <datalist id="books">{% for book in books %}<option value="{{ book }}">{% endfor %}</datalist>
+    <div class="actions"><button class="primary">Save bet</button></div>
+  </form>
+</details>
+
+<section class="panel">
+  <div class="toolbar">
+    <h2>Bets <span class="note">{{ bets|length }} of {{ bet_count }}</span></h2>
+    <form method="get" action="{{ url_for('index') }}" class="filters">
+      {{ filter_select("sport", "Sport", sports) }}
+      {{ filter_select("book", "Book", books) }}
+      {{ filter_select("result", "Result", results) }}
+      <noscript><button>Apply</button></noscript>
+      {% if filters %}<a href="{{ url_for('index') }}">Clear</a>{% endif %}
+    </form>
+  </div>
+
+  {% if bets %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">ID</th><th>Date</th><th>Sport</th><th>Event</th><th>Pick</th><th>Book</th>
+          <th class="num">Line</th><th class="num">Odds</th><th>Closing odds</th>
+          <th class="num">Stake</th><th>Result</th><th class="num">P&amp;L</th><th class="num">CLV</th>
+          <th><span class="sr-only">Save</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for bet in bets %}
+        {% set error = row_error if row_error and row_error.id == bet.id else none %}
+        {% set result = error.form.get("result") if error else bet.result.value %}
+        {% set closing = error.form.get("closing_odds", "") if error
+           else "%+d"|format(bet.closing_odds) if bet.closing_odds is not none else "" %}
+        {% set form_id = "settle-%d"|format(bet.id) %}
+        <tr id="bet-{{ bet.id }}">
+          <td class="num muted">{{ bet.id }}</td>
+          <td class="nowrap">{{ bet.timestamp.strftime("%Y-%m-%d") }}</td>
+          <td>{{ bet.sport }}</td>
+          <td class="text">{{ bet.event }}</td>
+          <td class="text strong">{{ bet.pick }}</td>
+          <td>{{ bet.book }}</td>
+          <td class="num">{{ bet.line }}</td>
+          <td class="num">{{ "%+d"|format(bet.american_odds) }}</td>
+          <td><input form="{{ form_id }}" name="closing_odds" value="{{ closing }}" class="odds"
+            autocomplete="off" aria-label="Closing odds for bet {{ bet.id }}"
+            {%- if error %} aria-describedby="{{ form_id }}-error"{% endif %}></td>
+          <td class="num">${{ "{:,.2f}".format(bet.stake) }}</td>
+          <td><select form="{{ form_id }}" name="result" class="{{ bet.result.value }}" autocomplete="off"
+            aria-label="Result for bet {{ bet.id }}">
+            {% for option in results if option != "pending" or bet.result == "pending" %}
+            <option value="{{ option }}" {{ "selected" if option == result }}>{{ option|capitalize }}</option>
+            {% endfor %}
+          </select></td>
+          <td class="num {{ tone(bet|profit) }}">{{ bet|profit|money }}</td>
+          <td class="num {{ tone(bet|clv) }}">{{ bet|clv|percent }}</td>
+          <td><form id="{{ form_id }}" method="post"
+            action="{{ url_for('settle_bet', bet_id=bet.id, **filters) }}">
+            <button aria-label="Save bet {{ bet.id }}">Save</button>
+          </form></td>
+        </tr>
+        {% if error %}
+        <tr class="row-error"><td colspan="14">
+          <p class="error" id="{{ form_id }}-error" role="alert">Bet #{{ bet.id }} not saved. {{ error.message }}</p>
+        </td></tr>
+        {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">{{ "No bets match these filters." if bet_count else "No bets yet. Add your first one above." }}</p>
+  {% endif %}
+</section>
+{% endblock %}

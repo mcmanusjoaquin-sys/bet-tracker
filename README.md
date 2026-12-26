@@ -19,11 +19,29 @@ python -m bet_tracker add    # prompts for each field and saves the bet
 python -m bet_tracker list   # prints all saved bets, oldest first
 python -m bet_tracker settle 1 won --closing-odds -160
 python -m bet_tracker stats --sport Baseball --book DraftKings
+python -m bet_tracker web    # serves the web UI at http://127.0.0.1:5000
 ```
 
 Press Enter to accept a default shown in brackets (timestamp: now, result: `pending`).
 Bets are stored in `bets.db` in the project root, which is created on first use and ignored by git.
 Databases from earlier versions are upgraded automatically, keeping existing bets.
+
+### Web UI
+
+```bash
+python -m bet_tracker web
+```
+
+Open <http://127.0.0.1:5000> in a browser, and press Ctrl+C in the terminal to stop the server. It uses
+the same `bets.db` as the CLI, so you can switch between them freely.
+
+- **Dashboard:** summary cards and all bets, newest first. The sport, book, and result filters apply to both.
+- **Add a bet:** follows the same rules as `add`. A blank timestamp means now.
+- **Settle or update a bet:** set the result and closing odds in its row, then press Save. Clearing the
+  closing odds removes them. You can save closing odds while a bet is still pending.
+
+If port 5000 is taken (on macOS, AirPlay Receiver often uses it), pick another with `--port 8000`.
+The server only accepts connections from your own computer. It has no login, so don't expose it to a network.
 
 ### Settling bets
 

@@ -74,24 +74,35 @@ class BetRepository:
         bet.id = cursor.lastrowid
         return bet.id
 
+    def get(self, bet_id: int) -> Bet | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT * FROM bets WHERE id = ?", (bet_id,)).fetchone()
+        return Bet(**dict(row)) if row else None
+
     def settle(
-        self, bet_id: int, result: Result, closing_odds: int | None = None
+        self,
+        bet_id: int,
+        result: Result,
+        closing_odds: int | None = None,
+        *,
+        keep_closing_odds: bool = True,
     ) -> Bet | None:
         """Set a bet's result and return the updated bet, or None if not found.
 
-        Closing odds already on the bet are kept when none are given.
+        When no closing odds are given, any already on the bet are kept, or
+        cleared if keep_closing_odds is False.
         """
+        fallback = "closing_odds" if keep_closing_odds else "NULL"
         with closing(self._connect()) as conn, conn:
             conn.execute(
-                """
+                f"""
                 UPDATE bets
-                SET result = ?, closing_odds = COALESCE(?, closing_odds)
+                SET result = ?, closing_odds = COALESCE(?, {fallback})
                 WHERE id = ?
                 """,
                 (result.value, closing_odds, bet_id),
             )
-            row = conn.execute("SELECT * FROM bets WHERE id = ?", (bet_id,)).fetchone()
-        return Bet(**dict(row)) if row else None
+        return self.get(bet_id)
 
     def list_all(self) -> list[Bet]:
         """Return every bet, oldest first."""

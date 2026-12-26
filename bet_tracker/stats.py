@@ -39,6 +39,26 @@ def clv(bet: Bet) -> Decimal | None:
     return (taken / decimal_odds(bet.closing_odds) - 1) * 100
 
 
+def filter_bets(
+    bets: Iterable[Bet],
+    sport: str | None = None,
+    book: str | None = None,
+    result: Result | None = None,
+) -> list[Bet]:
+    """Return bets matching every given filter; text matching ignores case."""
+
+    def matches(value: str, wanted: str | None) -> bool:
+        return wanted is None or value.casefold() == wanted.strip().casefold()
+
+    return [
+        bet
+        for bet in bets
+        if matches(bet.sport, sport)
+        and matches(bet.book, book)
+        and (result is None or bet.result == result)
+    ]
+
+
 @dataclass
 class Summary:
     total: int
