@@ -81,7 +81,7 @@ summary { padding: 14px 16px; cursor: pointer; font-size: 17px; font-weight: 600
 .field label { display: block; margin-bottom: 4px; font-size: 14px; font-weight: 550; }
 .field input, .field select { width: 100%; }
 .field p { margin: 4px 0 0; font-size: 13px; }
-.actions { grid-column: 1 / -1; }
+.actions { display: flex; align-items: center; gap: 16px; grid-column: 1 / -1; }
 
 /* Filters */
 .toolbar {
@@ -108,6 +108,9 @@ th:last-child, td:last-child { padding-right: 16px; }
 .text { min-width: 130px; overflow-wrap: anywhere; }
 .strong { font-weight: 550; }
 td .odds { width: 80px; }
+.row-actions { display: flex; align-items: center; gap: 10px; }
+.link-danger { padding: 0; border: 0; background: none; color: var(--negative); font-weight: 400; }
+.link-danger:hover { text-decoration: underline; }
 td select.won { color: var(--positive); }
 td select.lost { color: var(--negative); }
 td option { color: var(--text); }

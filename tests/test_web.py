@@ -21,6 +21,13 @@ VALID_FORM = {
 }
 
 
+EDIT_FORM = VALID_FORM | {
+    "timestamp": "2026-07-04T19:05",
+    "result": "pending",
+    "closing_odds": "",
+}
+
+
 @pytest.fixture
 def client(repository):
     return create_app(repository).test_client()
@@ -218,3 +225,86 @@ def test_web_command_binds_to_loopback(repository, monkeypatch, args, port):
     result = CliRunner().invoke(cli_module.cli, ["web", *args])
     assert result.exit_code == 0
     assert (calls[0]["host"], calls[0]["port"]) == ("127.0.0.1", port)
+
+
+def test_edit_form_is_prefilled(client, repository, make_bet):
+    repository.add(make_bet(result="won", closing_odds=120))
+    html = client.get("/bets/1/edit").text
+    values = dict(re.findall(r'name="(\w+)" type="[^"]+" value="([^"]*)"', html))
+    assert values == {
+        "sport": "Baseball",
+        "league": "MLB",
+        "event": "Yankees @ Red Sox",
+        "pick": "Yankees -1.5",
+        "book": "DraftKings",
+        "line": "-1.5",
+        "american_odds": "-150",
+        "stake": "30.00",
+        "timestamp": "2026-07-04T19:05:00",
+        "closing_odds": "+120",
+    }
+    assert '<option value="won" selected>' in html
+
+
+def test_edit_bet(client, repository, make_bet):
+    repository.add(make_bet(result="won", closing_odds=-160))
+    response = client.post("/bets/1/edit?sport=Baseball", data=EDIT_FORM)
+    assert response.status_code == 303
+    assert response.location == "/?sport=Baseball"
+    # The time was not changed, so its original UTC offset is kept.
+    assert repository.get(1) == make_bet(id=1, **VALID_FORM)
+    assert repository.get(1).timestamp.isoformat() == "2026-07-04T19:05:00-04:00"
+
+
+def test_edit_timestamp_and_closing_odds(client, repository, make_bet):
+    repository.add(make_bet())
+    changes = {"timestamp": "2026-07-05T12:30", "closing_odds": "-120"}
+    client.post("/bets/1/edit", data=EDIT_FORM | changes)
+    bet = repository.get(1)
+    assert bet.timestamp.isoformat().startswith("2026-07-05T12:30:00")
+    assert bet.closing_odds == -120
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("pick", " ", "Pick cannot be blank."),
+        ("american_odds", "50", "Odds must be -100 or lower"),
+        ("stake", "0", "Stake must be greater than zero."),
+        ("timestamp", "", "Timestamp cannot be blank."),
+        ("result", "", "Result must be pending, won, lost, or push."),
+        ("closing_odds", "50", "Closing odds must be -100 or lower"),
+    ],
+)
+def test_invalid_edit(client, repository, make_bet, field, value, message):
+    repository.add(make_bet())
+    response = client.post("/bets/1/edit", data=EDIT_FORM | {field: value})
+    assert response.status_code == 400
+    assert message in response.text
+    assert response.text.count('class="error"') == 1
+    assert 'value="Lakers @ Celtics"' in response.text  # Other input is kept
+    assert repository.get(1) == make_bet(id=1)
+
+
+def test_delete_bet(client, bets, repository):
+    assert client.get("/bets/1/delete").status_code == 405
+    response = client.post("/bets/1/delete?book=DraftKings")
+    assert response.status_code == 303
+    assert response.location == "/?book=DraftKings"
+    assert [bet.id for bet in repository.list_all()] == [2, 3]
+    assert "Deleted bet #1." in client.get("/").text
+
+
+def test_edit_and_delete_unknown_bet(client):
+    assert client.get("/bets/99/edit").status_code == 404
+    assert client.post("/bets/99/edit", data=EDIT_FORM).status_code == 404
+    assert client.post("/bets/99/delete").status_code == 404
+
+
+def test_edit_and_delete_reject_other_sites(client, repository, make_bet):
+    evil = {"Origin": "https://evil.example"}
+    repository.add(make_bet())
+    edit = client.post("/bets/1/edit", data=EDIT_FORM, headers=evil)
+    delete = client.post("/bets/1/delete", headers=evil)
+    assert (edit.status_code, delete.status_code) == (403, 403)
+    assert repository.list_all() == [make_bet(id=1)]

@@ -47,6 +47,23 @@ class BetRepository:
         conn.row_factory = sqlite3.Row
         return conn
 
+    @staticmethod
+    def _values(bet: Bet) -> tuple[str | int | None, ...]:
+        """Return the bet's column values, without the id, in table order."""
+        return (
+            bet.sport,
+            bet.league,
+            bet.event,
+            bet.pick,
+            bet.book,
+            bet.line,
+            bet.american_odds,
+            str(bet.stake),
+            bet.timestamp.isoformat(),
+            bet.result.value,
+            bet.closing_odds,
+        )
+
     def add(self, bet: Bet) -> int:
         """Save a bet, set its id, and return that id."""
         with closing(self._connect()) as conn, conn:
@@ -57,19 +74,7 @@ class BetRepository:
                                   closing_odds)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    bet.sport,
-                    bet.league,
-                    bet.event,
-                    bet.pick,
-                    bet.book,
-                    bet.line,
-                    bet.american_odds,
-                    str(bet.stake),
-                    bet.timestamp.isoformat(),
-                    bet.result.value,
-                    bet.closing_odds,
-                ),
+                self._values(bet),
             )
         bet.id = cursor.lastrowid
         return bet.id
@@ -103,6 +108,27 @@ class BetRepository:
                 (result.value, closing_odds, bet_id),
             )
         return self.get(bet_id)
+
+    def update_bet(self, bet: Bet) -> bool:
+        """Overwrite the saved bet that has bet.id; return False if not found."""
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                """
+                UPDATE bets
+                SET sport = ?, league = ?, event = ?, pick = ?, book = ?, line = ?,
+                    american_odds = ?, stake = ?, timestamp = ?, result = ?,
+                    closing_odds = ?
+                WHERE id = ?
+                """,
+                (*self._values(bet), bet.id),
+            )
+        return cursor.rowcount == 1
+
+    def delete_bet(self, bet_id: int) -> bool:
+        """Delete a bet; return False if not found."""
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute("DELETE FROM bets WHERE id = ?", (bet_id,))
+        return cursor.rowcount == 1
 
     def list_all(self) -> list[Bet]:
         """Return every bet, oldest first."""

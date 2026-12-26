@@ -35,6 +35,12 @@ def parse_odds(value: str | int) -> int:
     return odds
 
 
+def parse_closing_odds(value: str) -> int | None:
+    """Parse optional odds; blank or "none" means there are no closing odds."""
+    value = value.strip()
+    return None if value.casefold() in ("", "none") else parse_odds(value)
+
+
 def parse_stake(value: str | Decimal) -> Decimal:
     try:
         stake = Decimal(value)

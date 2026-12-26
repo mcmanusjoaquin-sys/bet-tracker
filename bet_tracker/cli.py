@@ -11,6 +11,7 @@ from bet_tracker.models import (
     Bet,
     Result,
     now,
+    parse_closing_odds,
     parse_odds,
     parse_stake,
     parse_text,
@@ -55,6 +56,47 @@ def ask[T](label: str, parse: Callable[[str], T], default: str | None = None) ->
     return click.prompt(label, default=default, value_proc=convert)
 
 
+def prompt_bet(current: Bet | None = None) -> Bet:
+    """Prompt for every field, defaulting to the current bet's values if given."""
+
+    def ask_text(label: str, name: str) -> str:
+        return ask(label, parse_text, getattr(current, name) if current else None)
+
+    bet = Bet(
+        sport=ask_text("Sport", "sport"),
+        league=ask_text("League", "league"),
+        event=ask_text("Event", "event"),
+        pick=ask_text("Pick", "pick"),
+        book=ask_text("Book", "book"),
+        line=ask_text("Line (e.g. -1.5 or -150)", "line"),
+        american_odds=ask(
+            "American odds (e.g. -150)",
+            parse_odds,
+            f"{current.american_odds:+d}" if current else None,
+        ),
+        stake=ask("Stake ($)", parse_stake, str(current.stake) if current else None),
+        timestamp=ask(
+            "Timestamp (ISO 8601)",
+            parse_timestamp,
+            (current.timestamp if current else now()).isoformat(),
+        ),
+        result=click.prompt(
+            "Result",
+            type=click.Choice([r.value for r in Result], case_sensitive=False),
+            default=(current.result if current else Result.PENDING).value,
+        ),
+    )
+    if current:
+        bet.id = current.id
+        closing = current.closing_odds
+        bet.closing_odds = ask(
+            "Closing odds ('none' to clear)",
+            parse_closing_odds,
+            "none" if closing is None else f"{closing:+d}",
+        )
+    return bet
+
+
 def format_table(bets: list[Bet]) -> str:
     rows = [
         (
@@ -83,6 +125,19 @@ def format_table(bets: list[Bet]) -> str:
     return "\n".join([render(HEADERS), divider, *map(render, rows)])
 
 
+def describe(bet: Bet) -> str:
+    """Return a one-line summary of a bet."""
+    return (
+        f"Bet #{bet.id}: {bet.timestamp:%Y-%m-%d} {bet.sport}, {bet.event}, "
+        f"{bet.pick} at {bet.american_odds:+d} ({bet.book}), "
+        f"${bet.stake:,.2f}, {bet.result.value}"
+    )
+
+
+def not_found(bet_id: int) -> click.ClickException:
+    return click.ClickException(f"No bet with ID {bet_id}.")
+
+
 @click.group()
 def cli() -> None:
     """Log and review sports bets."""
@@ -91,22 +146,7 @@ def cli() -> None:
 @cli.command()
 def add() -> None:
     """Prompt for a bet's details and save it."""
-    bet = Bet(
-        sport=ask("Sport", parse_text),
-        league=ask("League", parse_text),
-        event=ask("Event", parse_text),
-        pick=ask("Pick", parse_text),
-        book=ask("Book", parse_text),
-        line=ask("Line (e.g. -1.5 or -150)", parse_text),
-        american_odds=ask("American odds (e.g. -150)", parse_odds),
-        stake=ask("Stake ($)", parse_stake),
-        timestamp=ask("Timestamp (ISO 8601)", parse_timestamp, now().isoformat()),
-        result=click.prompt(
-            "Result",
-            type=click.Choice([r.value for r in Result], case_sensitive=False),
-            default=Result.PENDING.value,
-        ),
-    )
+    bet = prompt_bet()
     with open_repository() as repository:
         bet_id = repository.add(bet)
     click.echo(f"Saved bet #{bet_id}.")
@@ -142,11 +182,46 @@ def settle(bet_id: int, result: str, closing_odds: int | None) -> None:
     with open_repository() as repository:
         bet = repository.settle(bet_id, Result(result), closing_odds)
     if bet is None:
-        raise click.ClickException(f"No bet with ID {bet_id}.")
+        raise not_found(bet_id)
     message = f"Bet #{bet.id} {bet.result.value}: {format_profit(profit(bet))}"
     if bet.closing_odds is not None:
         message += f", CLV {format_percent(clv(bet))}"
     click.echo(message)
+
+
+@cli.command()
+@click.argument("bet_id", type=int)
+def edit(bet_id: int) -> None:
+    """Change any of a bet's details.
+
+    Press Enter to keep the value shown in brackets. Nothing is saved until the
+    last prompt is answered.
+    """
+    with open_repository() as repository:
+        current = repository.get(bet_id)
+        if current is None:
+            raise not_found(bet_id)
+        bet = prompt_bet(current)
+        if not repository.update_bet(bet):
+            raise not_found(bet_id)
+    click.echo(f"Updated {describe(bet)}")
+
+
+@cli.command()
+@click.argument("bet_id", type=int)
+@click.option("-y", "--yes", is_flag=True, help="Delete without asking.")
+def delete(bet_id: int, yes: bool) -> None:
+    """Permanently delete a bet."""
+    with open_repository() as repository:
+        bet = repository.get(bet_id)
+        if bet is None:
+            raise not_found(bet_id)
+        click.echo(describe(bet))
+        if not yes:
+            click.confirm("Delete this bet?", abort=True)
+        if not repository.delete_bet(bet_id):
+            raise not_found(bet_id)
+    click.echo(f"Deleted bet #{bet_id}.")
 
 
 @cli.command()

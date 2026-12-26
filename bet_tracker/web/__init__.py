@@ -3,6 +3,7 @@
 import secrets
 import sqlite3
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 
 from flask import Flask, abort, flash, redirect, render_template, request, url_for
 
@@ -11,6 +12,7 @@ from bet_tracker.models import (
     Bet,
     Result,
     now,
+    parse_closing_odds,
     parse_odds,
     parse_stake,
     parse_text,
@@ -42,10 +44,49 @@ BET_FIELDS = {
 }
 
 
-def parse_bet_form(form: Mapping[str, str]) -> tuple[Bet | None, dict[str, str]]:
-    """Return the bet, or None along with an error message per invalid field."""
-    values, errors = {}, {}
-    for name, (label, parse) in BET_FIELDS.items():
+def picker_time(bet: Bet) -> datetime:
+    """Return the bet's time as a date picker holds it: to the second, no offset."""
+    return bet.timestamp.replace(tzinfo=None, microsecond=0)
+
+
+def edit_fields(current: Bet) -> dict:
+    """Return BET_FIELDS adjusted for editing: no blank defaults, plus closing odds."""
+
+    def parse_edited_timestamp(value: str) -> datetime:
+        timestamp = parse_timestamp(parse_text(value))
+        # The picker drops the UTC offset, so keep the original time if unchanged.
+        if timestamp == parse_timestamp(picker_time(current)):
+            return current.timestamp
+        return timestamp
+
+    return BET_FIELDS | {
+        "timestamp": ("Timestamp", parse_edited_timestamp),
+        "result": ("Result", parse_result),
+        "closing_odds": ("Closing odds", parse_closing_odds),
+    }
+
+
+def edit_form_values(bet: Bet) -> dict[str, str]:
+    """Return the values that prefill the edit form."""
+    closing = bet.closing_odds
+    return {
+        **{name: str(getattr(bet, name)) for name in BET_FIELDS},
+        "american_odds": f"{bet.american_odds:+d}",
+        "timestamp": picker_time(bet).isoformat(),
+        "closing_odds": "" if closing is None else f"{closing:+d}",
+    }
+
+
+def parse_bet_form(
+    form: Mapping[str, str], current: Bet | None = None
+) -> tuple[Bet | None, dict[str, str]]:
+    """Return the bet, or None along with an error message per invalid field.
+
+    Pass the current bet when editing one.
+    """
+    values, errors = {"id": current.id if current else None}, {}
+    fields = edit_fields(current) if current else BET_FIELDS
+    for name, (label, parse) in fields.items():
         try:
             values[name] = parse(form.get(name, ""))
         except ValueError as exc:
@@ -63,9 +104,8 @@ def parse_settle_form(
             raise ValueError
     except ValueError:
         raise ValueError("Result must be won, lost, or push.") from None
-    odds = form.get("closing_odds", "").strip()
     try:
-        return result, parse_odds(odds) if odds else None
+        return result, parse_closing_odds(form.get("closing_odds", ""))
     except ValueError as exc:
         raise ValueError(f"Closing odds {exc}.") from None
 
@@ -120,6 +160,9 @@ def create_app(repository: BetRepository) -> Flask:
         )
         return page, status
 
+    def get_or_404(bet_id: int) -> Bet:
+        return repository.get(bet_id) or abort(404)
+
     @app.before_request
     def reject_cross_site_posts() -> None:
         """Stop other websites from submitting forms to this server."""
@@ -147,9 +190,7 @@ def create_app(repository: BetRepository) -> Flask:
 
     @app.post("/bets/<int:bet_id>/settle")
     def settle_bet(bet_id: int):
-        bet = repository.get(bet_id)
-        if bet is None:
-            abort(404)
+        bet = get_or_404(bet_id)
         try:
             result, closing_odds = parse_settle_form(request.form, bet)
         except ValueError as exc:
@@ -158,6 +199,38 @@ def create_app(repository: BetRepository) -> Flask:
         # The row shows the saved closing odds, so a blank field means remove them.
         bet = repository.settle(bet_id, result, closing_odds, keep_closing_odds=False)
         flash(f"Updated bet #{bet.id}: {bet.result.value}.")
+        return redirect(url_for("index", **active_filters()), 303)
+
+    @app.route("/bets/<int:bet_id>/edit", methods=["GET", "POST"])
+    def edit_bet(bet_id: int):
+        current = get_or_404(bet_id)
+        form, errors = edit_form_values(current), {}
+        if request.method == "POST":
+            form = request.form
+            bet, errors = parse_bet_form(form, current)
+            if bet is not None:
+                if not repository.update_bet(bet):
+                    abort(404)
+                flash(f"Updated bet #{bet_id}.")
+                return redirect(url_for("index", **active_filters()), 303)
+        all_bets = repository.list_all()
+        page = render_template(
+            "edit.html",
+            bet=current,
+            form=form,
+            errors=errors,
+            filters=active_filters(),
+            sports=distinct(bet.sport for bet in all_bets),
+            books=distinct(bet.book for bet in all_bets),
+            results=list(Result),
+        )
+        return page, 400 if errors else 200
+
+    @app.post("/bets/<int:bet_id>/delete")
+    def delete_bet(bet_id: int):
+        if not repository.delete_bet(bet_id):
+            abort(404)
+        flash(f"Deleted bet #{bet_id}.")
         return redirect(url_for("index", **active_filters()), 303)
 
     return app

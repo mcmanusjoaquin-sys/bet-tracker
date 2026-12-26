@@ -18,6 +18,8 @@ Then:
 python -m bet_tracker add    # prompts for each field and saves the bet
 python -m bet_tracker list   # prints all saved bets, oldest first
 python -m bet_tracker settle 1 won --closing-odds -160
+python -m bet_tracker edit 1     # prompts for each field, keeping current values by default
+python -m bet_tracker delete 1   # asks for confirmation first
 python -m bet_tracker stats --sport Baseball --book DraftKings
 python -m bet_tracker web    # serves the web UI at http://127.0.0.1:5000
 ```
@@ -39,6 +41,8 @@ the same `bets.db` as the CLI, so you can switch between them freely.
 - **Add a bet:** follows the same rules as `add`. A blank timestamp means now.
 - **Settle or update a bet:** set the result and closing odds in its row, then press Save. Clearing the
   closing odds removes them. You can save closing odds while a bet is still pending.
+- **Edit or delete a bet:** Edit opens a form with every field, where you can also set the result back to
+  pending. Delete asks for confirmation first.
 
 If port 5000 is taken (on macOS, AirPlay Receiver often uses it), pick another with `--port 8000`.
 The server only accepts connections from your own computer. It has no login, so don't expose it to a network.
@@ -48,6 +52,15 @@ The server only accepts connections from your own computer. It has no login, so 
 `settle <bet_id> <won|lost|push>` records a result; find the ID with `list`. `--closing-odds` is
 optional. To add or correct closing odds later, run `settle` again with the same result. Leaving the
 flag off keeps any closing odds already saved.
+
+### Editing and deleting bets
+
+`edit <bet_id>` prompts for every field. Press Enter to keep the value in brackets, choose `pending` to
+reopen a settled bet, or type `none` to clear the closing odds. Nothing is saved until the last prompt
+is answered, so Ctrl+C cancels the edit.
+
+`delete <bet_id>` shows the bet and asks for confirmation; add `-y` or `--yes` to skip the question.
+Deleting can't be undone.
 
 ### Stats
 

@@ -73,3 +73,38 @@ def test_migrates_phase_one_database(db_path):
     assert (bet.id, bet.stake, bet.result) == (7, Decimal("25.50"), Result.WON)
     assert bet.closing_odds is None
     assert repository.settle(7, Result.WON, -160).closing_odds == -160
+
+
+def test_update_bet(repository, make_bet):
+    repository.add(make_bet(result="won", closing_odds=-160))
+    repository.add(make_bet())
+    changed = make_bet(
+        id=1,
+        sport="Basketball",
+        league="NBA",
+        event="Lakers @ Celtics",
+        pick="Celtics ML",
+        book="FanDuel",
+        line="+120",
+        american_odds=120,
+        stake="12.34",
+        timestamp="2026-12-25T17:00:00-05:00",
+    )
+    assert repository.update_bet(changed) is True
+    assert repository.get(1) == changed  # Includes pending and no closing odds
+    assert repository.get(2) == make_bet(id=2)
+
+
+def test_delete_bet(repository, make_bet):
+    repository.add(make_bet())
+    repository.add(make_bet())
+    assert repository.delete_bet(1) is True
+    assert repository.get(1) is None
+    assert [bet.id for bet in repository.list_all()] == [2]
+
+
+def test_update_and_delete_unknown_bet(repository, make_bet):
+    repository.add(make_bet())
+    assert repository.update_bet(make_bet(id=99, pick="Other")) is False
+    assert repository.delete_bet(99) is False
+    assert repository.list_all() == [make_bet(id=1)]

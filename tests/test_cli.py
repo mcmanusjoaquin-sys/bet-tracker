@@ -83,3 +83,64 @@ def test_stats(run, repository, make_bet):
 def test_empty_database(run):
     assert run("list").output == "No bets saved yet.\n"
     assert run("stats").output == "No matching bets.\n"
+
+
+def test_edit_keeps_everything_on_enter(run, repository, make_bet):
+    repository.add(make_bet(result="won", closing_odds=-160))
+    before = repository.get(1)
+    result = run("edit", "1", input="\n" * 11)
+    assert result.exit_code == 0
+    assert "Updated Bet #1" in result.output
+    assert repository.get(1) == before
+
+
+def test_edit_changes_resets_and_clears(run, repository, make_bet):
+    repository.add(make_bet(result="won", closing_odds=-160))
+    # Change pick, odds (after an invalid try), and stake; reopen; clear closing odds
+    answers = "\n\n\nNew pick\n\n\n50\n+120\n45.5\n\npending\nnone\n"
+    result = run("edit", "1", input=answers)
+    assert "must be -100 or lower" in result.output
+    assert repository.get(1) == make_bet(
+        id=1, pick="New pick", american_odds=120, stake="45.5"
+    )
+
+
+def test_edit_sets_closing_odds(run, repository, make_bet):
+    repository.add(make_bet())
+    run("edit", "1", input="\n" * 10 + "20\n-170\n")
+    assert repository.get(1) == make_bet(id=1, closing_odds=-170)
+
+
+def test_abandoned_edit_saves_nothing(run, repository, make_bet):
+    repository.add(make_bet())
+    assert run("edit", "1", input="Hockey\n").exit_code == 1
+    assert repository.get(1) == make_bet(id=1)
+
+
+@pytest.mark.parametrize("args", [("edit", "99"), ("delete", "99"), ("delete", "99", "-y")])
+def test_edit_and_delete_unknown_bet(run, args):
+    result = run(*args)
+    assert result.exit_code == 1
+    assert result.output == "Error: No bet with ID 99.\n"
+
+
+def test_delete_asks_first(run, repository, make_bet):
+    repository.add(make_bet())
+    declined = run("delete", "1", input="n\n")
+    assert declined.exit_code == 1
+    assert declined.output.splitlines()[0] == (
+        "Bet #1: 2026-07-04 Baseball, Yankees @ Red Sox, "
+        "Yankees -1.5 at -150 (DraftKings), $30.00, pending"
+    )
+    assert repository.get(1) is not None
+
+    assert "Deleted bet #1." in run("delete", "1", input="y\n").output
+    assert repository.get(1) is None
+
+
+@pytest.mark.parametrize("flag", ["-y", "--yes"])
+def test_delete_without_asking(run, repository, make_bet, flag):
+    repository.add(make_bet())
+    result = run("delete", "1", flag)
+    assert "Delete this bet?" not in result.output
+    assert repository.get(1) is None
