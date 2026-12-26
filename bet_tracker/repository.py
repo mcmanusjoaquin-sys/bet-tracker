@@ -121,6 +121,15 @@ class BetRepository:
             )
         return self.get(bet_id)
 
+    def settle_pending(self, bet_id: int, result: Result) -> bool:
+        """Settle a bet only if it's still pending; return whether it was."""
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE bets SET result = ? WHERE id = ? AND result = ?",
+                (result.value, bet_id, Result.PENDING.value),
+            )
+        return cursor.rowcount == 1
+
     def update_bet(self, bet: Bet) -> bool:
         """Overwrite the saved bet that has bet.id; return False if not found."""
         with closing(self._connect()) as conn, conn:

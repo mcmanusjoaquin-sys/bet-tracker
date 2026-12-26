@@ -12,7 +12,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from http.client import HTTPException
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -190,7 +190,7 @@ def parse_game(event: dict, league: str) -> Game:
             nickname=side["team"].get("name", ""),
             display_name=side["team"]["displayName"],
             short_name=side["team"].get("shortDisplayName", ""),
-            score=str(side.get("score", "0")),
+            score=str(side.get("score", "")),  # Never mistake a missing score for 0
         )
         for side in competition["competitors"]
     }
@@ -278,6 +278,11 @@ def side_names(side: str) -> set[str]:
 
 def is_team(side: str, team: Team, college: bool) -> bool:
     """Return whether one side of a bet's event names this team."""
+    return any(names_team(name, team, college) for name in side_names(side))
+
+
+def names_team(name: str, team: Team, college: bool) -> bool:
+    """Return whether an already normalized name is this team's, and nothing more."""
     abbreviation = normalize(team.abbreviation)
     location, nickname = normalize(team.location), normalize(team.nickname)
     known = {
@@ -294,24 +299,24 @@ def is_team(side: str, team: Team, college: bool) -> bool:
             abbreviation.startswith(text) or text.startswith(abbreviation)
         )
 
-    for name in side_names(side):
-        if name in known:
-            return True
-        if college:  # Too many similar names for looser matching
-            continue
-        if is_abbreviation(name):
-            return True
-        prefix = name.removesuffix(f" {nickname}")  # "LA Lakers", "NY Yankees"
-        if nickname and prefix != name and is_abbreviation(prefix):
-            return True
-    return False
+    if name in known:
+        return True
+    if college:  # Too many similar names for looser matching
+        return False
+    if is_abbreviation(name):
+        return True
+    prefix = name.removesuffix(f" {nickname}")  # "LA Lakers", "NY Yankees"
+    return bool(nickname) and prefix != name and is_abbreviation(prefix)
 
 
-def find_game(event: str, games: Iterable[Game], college: bool = False) -> Game | None:
-    """Return the game an event names, or None if there's no match or it's ambiguous."""
+def matching_games(event: str, games: Iterable[Game], college: bool) -> list[Game]:
+    """Return every game between the two teams an event names.
+
+    There are several for a doubleheader, and none if the names are ambiguous.
+    """
     sides = event_teams(event)
     if sides is None:
-        return None
+        return []
     first, second = sides
     matches = [
         game
@@ -322,8 +327,12 @@ def find_game(event: str, games: Iterable[Game], college: bool = False) -> Game 
     pairings = {
         frozenset((game.home.display_name, game.away.display_name)) for game in matches
     }
-    if len(pairings) != 1:
-        return None
+    return matches if len(pairings) == 1 else []
+
+
+def find_game(event: str, games: Iterable[Game], college: bool = False) -> Game | None:
+    """Return the game an event names, or None if there's no match or it's ambiguous."""
+    matches = matching_games(event, games, college)
     # A doubleheader: prefer the game in progress, then the next, then the last.
     for state in ("live", "scheduled", "final", "other"):
         found = sorted((g for g in matches if g.state == state), key=lambda g: g.start)
@@ -419,6 +428,14 @@ def describe_odds(game: Game) -> dict[str, str | None] | None:
     return asdict(odds) | {"text": " · ".join(part for part in parts if part)}
 
 
+@dataclass(frozen=True)
+class Found:
+    """The game a pending bet is on, for showing scores and for grading."""
+
+    game: Game | None = None
+    problem: str | None = None  # Why the bet can't be graded from this game
+
+
 class LiveScores:
     """Looks up scores, remembering each league and date for a short time."""
 
@@ -434,6 +451,10 @@ class LiveScores:
 
     def games(self, league: str, day: date) -> list[Game]:
         """Return a day's games, or an empty list if they can't be fetched."""
+        return self._load(league, day) or []
+
+    def _load(self, league: str, day: date) -> list[Game] | None:
+        """Return a day's games, or None if they can't be fetched."""
         key = (league, day)
         with self._lock:
             expires, games = self._cache.get(key, (0.0, []))
@@ -442,7 +463,7 @@ class LiveScores:
         try:
             games = parse_scoreboard(self._fetch(league, day), league)
         except (OSError, HTTPException, ValueError, KeyError, TypeError):
-            return []  # Not cached, so the next request tries again
+            return None  # Not cached, so the next request tries again
         with self._lock:
             now = self._clock()
             self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
@@ -476,21 +497,71 @@ class LiveScores:
 
     def for_bets(self, bets: Iterable[Bet]) -> dict[int, dict[str, str]]:
         """Return a description of the game for each pending bet that matches one."""
-        keys = {
-            bet.id: (bet, (league, bet.timestamp.date()))
+        bets = list(bets)
+        return self.describe(bets, self.find(bets))
+
+    @staticmethod
+    def describe(
+        bets: Iterable[Bet], found: dict[int, Found]
+    ) -> dict[int, dict[str, str]]:
+        return {
+            bet.id: describe_game(found[bet.id].game, bet.timestamp.date())
             for bet in bets
-            if bet.result == Result.PENDING
-            and (league := league_key(bet))
-            and event_teams(bet.event)
+            if bet.id in found and found[bet.id].game
         }
-        boards = list({key for _, key in keys.values()})
-        if not boards:
+
+    def find(self, bets: Iterable[Bet]) -> dict[int, Found]:
+        """Look up the game for every pending bet."""
+        found = {}
+        keys = {}
+        for bet in bets:
+            if bet.result != Result.PENDING:
+                continue
+            if (league := league_key(bet)) is None:
+                found[bet.id] = Found(problem="league not supported")
+            elif event_teams(bet.event) is None:
+                found[bet.id] = Found(problem="event doesn't name two teams")
+            else:
+                keys[bet.id] = (bet, (league, bet.timestamp.date()))
+
+        boards = self._load_all(key for _, key in keys.values())
+        late = {}  # Bets logged after their finished game started
+        for bet_id, (bet, (league, day)) in keys.items():
+            if (games := boards[league, day]) is None:
+                found[bet_id] = Found(problem="scores unavailable")
+                continue
+            college = LEAGUES[league].college
+            matches = matching_games(bet.event, games, college)
+            game = find_game(bet.event, games, college)
+            problem = None
+            if game is None:
+                problem = "no matching game on the bet's date"
+            elif len(matches) > 1:
+                problem = "teams played more than once that day"
+            elif game.state == "final" and bet.timestamp > game.start:
+                late[bet_id] = (league, day + timedelta(days=1))
+            found[bet_id] = Found(game, problem)
+
+        # Such a bet may really be on the same teams' game the next day.
+        boards = self._load_all(late.values())
+        for bet_id, (league, day) in late.items():
+            game = found[bet_id].game
+            if (games := boards[league, day]) is None:
+                found[bet_id] = Found(game, "scores unavailable")
+                continue
+            bet = keys[bet_id][0]
+            matches = matching_games(bet.event, games, LEAGUES[league].college)
+            if any(match.start != game.start for match in matches):
+                problem = "logged after the game began, and the teams met again next day"
+                found[bet_id] = Found(game, problem)
+        return found
+
+    def _load_all(
+        self, keys: Iterable[tuple[str, date]]
+    ) -> dict[tuple[str, date], list[Game] | None]:
+        """Load several scoreboards at once."""
+        keys = list(set(keys))
+        if not keys:
             return {}
         with ThreadPoolExecutor(max_workers=8) as pool:
-            games = dict(zip(boards, pool.map(lambda key: self.games(*key), boards)))
-        scores = {}
-        for bet_id, (bet, key) in keys.items():
-            league, day = key
-            if game := find_game(bet.event, games[key], LEAGUES[league].college):
-                scores[bet_id] = describe_game(game, day)
-        return scores
+            return dict(zip(keys, pool.map(lambda key: self._load(*key), keys)))

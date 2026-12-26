@@ -48,6 +48,10 @@
 <section class="panel">
   <div class="toolbar">
     <h2>Bets <span class="note">{{ bets|length }} of {{ bet_count }}</span></h2>
+    {# Shown by app.js when finished bets have a suggested grade. #}
+    <form method="post" action="{{ url_for('auto_settle_bets', **filters) }}" id="auto-settle" hidden>
+      <button title="Settles the bets below that have a Confirm button">Auto-settle finished (<span id="auto-settle-count">0</span>)</button>
+    </form>
     <form method="get" action="{{ url_for('index') }}" class="filters">
       {{ filter_select("sport", "Sport", sports) }}
       {{ filter_select("book", "Book", books) }}
@@ -126,7 +130,10 @@
       </tr>
       <tr>
         <td class="details">{{ bet.event }} · {{ bet.sport }}/{{ bet.league }}{% if bet.bet_type %} · {{ bet.bet_type.label }}{% endif %}
-          {%- if bet.result == "pending" %} <span class="pill score" data-bet-id="{{ bet.id }}" hidden></span>{% endif %}</td>
+          {%- if bet.result == "pending" %} <span class="pill score" data-bet-id="{{ bet.id }}" hidden></span>
+          <form method="post" action="{{ url_for('confirm_grade', bet_id=bet.id, **filters) }}" class="grade" hidden>
+            <button name="result" class="pill"></button>
+          </form>{% endif %}</td>
       </tr>
       {% if error %}
       <tr><td colspan="10" class="row-error">

@@ -10,6 +10,8 @@ import click
 
 from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
+from bet_tracker.grader import auto_settle as settle_finished
+from bet_tracker.live_scores import LiveScores
 from bet_tracker.models import (
     Bet,
     BetType,
@@ -232,6 +234,35 @@ def settle(bet_id: int, result: str, closing_odds: int | None) -> None:
     if bet.closing_odds is not None:
         message += f", CLV {format_percent(clv(bet))}"
     click.echo(message)
+
+
+@cli.command(name="auto-settle")
+@click.option("--dry-run", is_flag=True, help="Show the results without saving them.")
+def auto_settle(dry_run: bool) -> None:
+    """Settle active pending bets whose games have finished.
+
+    Uses ESPN's final scores, and only for full-game totals, spreads, and
+    moneylines that are completely clear. The rest are listed with the reason.
+    """
+    with open_repository() as repository:
+        bets = filter_bets(
+            repository.list_all(), result=Result.PENDING, archived=False
+        )
+        outcome = settle_finished(repository, LiveScores(), bets, dry_run=dry_run)
+    if not bets:
+        click.echo("No pending bets.")
+        return
+    verb = "Would settle" if dry_run else "Settled"
+    for bet, grade in outcome.settled:
+        click.echo(f"{verb} #{bet.id} {grade.result.value}: {bet.pick} ({grade.reason})")
+    for bet, reason in outcome.skipped:
+        click.echo(f"Skipped #{bet.id}: {bet.pick} ({reason})")
+    count = len(outcome.settled)
+    results = f" ({outcome.results()})" if count else ""
+    click.echo(
+        f"{verb} {count} {'bet' if count == 1 else 'bets'}{results},"
+        f" skipped {len(outcome.skipped)}."
+    )
 
 
 @cli.command()

@@ -11,6 +11,11 @@ document.addEventListener("input", (event) => {
   if (!row) return;
   const changed = [...row.querySelectorAll(".odds, .result")].some(isChanged);
   row.querySelector(".save").classList.toggle("changed", changed);
+  // Settling reloads the page, which would lose what was typed here.
+  const confirm = row.querySelector(".grade button");
+  if (confirm) confirm.disabled = changed;
+  const batch = document.querySelector("#auto-settle button");
+  if (batch) batch.disabled = document.querySelector(".save.changed") !== null;
 });
 
 // Close an open row menu on an outside click or Escape.
@@ -28,6 +33,18 @@ document.addEventListener("keydown", (event) => {
 const pills = document.querySelectorAll(".score");
 const refresh = document.getElementById("refresh-scores");
 
+// Offer a suggested result, returning whether there is one. Only a click settles it.
+function showGrade(form, grade) {
+  form.hidden = !grade;
+  if (!grade) return false;
+  const button = form.querySelector("button");
+  button.className = `pill ${grade.result}`;
+  button.value = grade.result;
+  button.textContent = `Confirm ${grade.result[0].toUpperCase()}${grade.result.slice(1)}`;
+  button.title = grade.reason;
+  return true;
+}
+
 async function loadScores() {
   refresh.disabled = true;
   let scores = {};
@@ -37,13 +54,17 @@ async function loadScores() {
   } catch {
     // Offline or the server has stopped: show no scores.
   }
+  let graded = 0;
   for (const pill of pills) {
     const score = scores[pill.dataset.betId];
     pill.hidden = !score;
     pill.className = `pill score ${score?.state ?? ""}`;
     pill.textContent = score?.text ?? "";
     pill.title = score?.title ?? "";
+    graded += showGrade(pill.closest(".bet").querySelector(".grade"), score?.grade);
   }
+  document.getElementById("auto-settle-count").textContent = graded;
+  document.getElementById("auto-settle").hidden = !graded;
   refresh.disabled = false;
 }
 

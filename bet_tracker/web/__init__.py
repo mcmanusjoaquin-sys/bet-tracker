@@ -18,6 +18,7 @@ from flask import (
 
 from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
+from bet_tracker.grader import auto_settle, suggestions
 from bet_tracker.live_scores import LEAGUES, LiveScores, supported_league
 from bet_tracker.models import (
     Bet,
@@ -296,9 +297,17 @@ def create_app(
 
     @app.get("/api/live-scores")
     def live_scores_api():
-        """Return scores by bet ID for the pending bets matching the filters."""
+        """Return scores by bet ID for the pending bets matching the filters.
+
+        Finished games also have a suggested "grade" when the bet is clear. This
+        only suggests: nothing is settled until the user confirms it.
+        """
         bets = apply_filters(repository.list_all(), active_filters())
-        return {"scores": live_scores.for_bets(bets)}
+        found = live_scores.find(bets)
+        scores = live_scores.describe(bets, found)
+        for bet_id, grade in suggestions(bets, found).items():
+            scores[bet_id]["grade"] = {"result": grade.result, "reason": grade.reason}
+        return {"scores": scores}
 
     @app.get("/api/games")
     def games_api():
@@ -331,6 +340,37 @@ def create_app(
         # The row shows the saved closing odds, so a blank field means remove them.
         bet = repository.settle(bet_id, result, closing_odds, keep_closing_odds=False)
         flash(f"Updated bet #{bet.id}: {bet.result.value}.")
+        return redirect(url_for("index", **active_filters()), 303)
+
+    @app.post("/bets/<int:bet_id>/confirm-grade")
+    def confirm_grade(bet_id: int):
+        """Settle a bet with its suggested grade, worked out again here."""
+        bet = get_or_404(bet_id)
+        try:
+            expected = parse_result(request.form.get("result", ""))
+        except ValueError:
+            abort(400)
+        if bet.result != Result.PENDING:
+            flash(f"Bet #{bet_id} was already settled: {bet.result.value}.")
+        else:
+            outcome = auto_settle(repository, live_scores, [bet], expected=expected)
+            for _, grade in outcome.settled:
+                flash(f"Settled bet #{bet_id}: {grade.result.value}. {grade.reason}.")
+            for _, reason in outcome.skipped:
+                flash(f"Bet #{bet_id} was not settled: {reason}.")
+        return redirect(url_for("index", **active_filters()), 303)
+
+    @app.post("/bets/auto-settle")
+    def auto_settle_bets():
+        """Settle every clearly gradable, finished bet matching the filters."""
+        bets = apply_filters(repository.list_all(), active_filters())
+        outcome = auto_settle(repository, live_scores, bets)
+        settled, skipped = len(outcome.settled), len(outcome.skipped)
+        message = f"Auto-settled {settled} {'bet' if settled == 1 else 'bets'}"
+        message += f" ({outcome.results()})" if settled else ""
+        message += f". Skipped {skipped}"
+        message += f" ({outcome.reasons()})" if skipped else ""
+        flash(f"{message}.")
         return redirect(url_for("index", **active_filters()), 303)
 
     @app.route("/bets/<int:bet_id>/edit", methods=["GET", "POST"])

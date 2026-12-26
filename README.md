@@ -19,6 +19,7 @@ python -m bet_tracker add    # prompts for each field and saves the bet
 python -m bet_tracker add --bet-type moneyline   # optional type; the line defaults to ML
 python -m bet_tracker list   # prints active bets, oldest first
 python -m bet_tracker settle 1 won --closing-odds -160
+python -m bet_tracker auto-settle --dry-run   # preview grades for finished games; omit --dry-run to save
 python -m bet_tracker edit 1     # prompts for each field, keeping current values by default
 python -m bet_tracker delete 1   # asks for confirmation first
 python -m bet_tracker archive 1  # hides a bet; unarchive 1 brings it back
@@ -75,14 +76,31 @@ when all of these are true:
 
 Events filled in from the add form's game list always match. Scores load after the page and are remembered for a minute; press Refresh scores to check again. If nothing
 matches, more than one game could match, or you're offline, no score is shown. Only the league and date are
-sent to ESPN, never your bets. These endpoints are unofficial, so ESPN could change them. Scores are for
-information only: they never settle a bet.
+sent to ESPN, never your bets. These endpoints are unofficial, so ESPN could change them. Scores
+never settle a bet on their own.
 
 ### Settling bets
 
 `settle <bet_id> <won|lost|push>` records a result; find the ID with `list`. `--closing-odds` is
 optional. To add or correct closing odds later, run `settle` again with the same result. Leaving the
 flag off keeps any closing odds already saved.
+
+### Automatic grading
+
+Pending bets on finished games can be graded from ESPN's final score, but only when you ask:
+
+- **Dashboard:** a graded bet shows a button such as Confirm Won; hover over it for the reason. Auto-settle
+  finished settles every bet in view that has one. To save closing odds, enter them and settle the bet
+  yourself as usual.
+- **Command line:** `auto-settle --dry-run` shows what would be settled, and `auto-settle` does it. Both list
+  the skipped bets with the reason. Archived bets are left out.
+
+Only full-game totals, spreads, and moneylines are graded, and the pick must be nothing more than the market:
+`Over 44.5`, `Bengals -6.5`, `Bengals PK`, or `Bengals ML`. The pick, line, and bet type must agree. Player
+props, team totals, partial games, parlays, doubleheaders, shortened baseball games, and anything unclear are
+skipped for you to settle. Overtime counts.
+
+Bets are matched to games by date, so check the date when teams play each other on consecutive days.
 
 ### Editing and deleting bets
 
