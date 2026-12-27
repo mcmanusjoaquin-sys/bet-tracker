@@ -120,6 +120,22 @@ summary::-webkit-details-marker { display: none; }
   font-variant-numeric: tabular-nums;
 }
 #odds-reference strong { color: var(--text); font-weight: 550; }
+.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); font-size: 13px; font-weight: 400; }
+.link:hover { text-decoration: underline; }
+#builder-show { margin-top: 4px; }
+
+/* Pick builder: takes the place of the pick and line */
+#pick-builder { grid-column: span 2; }
+.builder-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: 14px; font-weight: 550; }
+.builder-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.builder-row #builder-number { width: 84px; font-variant-numeric: tabular-nums; }
+.segmented { display: flex; min-width: 0; }
+.segmented button { min-width: 44px; padding: 6px 14px; border-radius: 0; overflow-wrap: anywhere; }
+.segmented button:first-child { border-radius: 6px 0 0 6px; }
+.segmented button:last-child { margin-left: -1px; border-radius: 0 6px 6px 0; }
+.segmented button:hover, .segmented button:focus-visible { position: relative; z-index: 1; }
+.segmented button[aria-pressed="true"] { position: relative; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.segmented button:disabled { cursor: not-allowed; opacity: .5; }
 .actions { display: flex; align-items: center; gap: 16px; grid-column: 1 / -1; }
 
 /* Filters */
@@ -238,6 +254,7 @@ th:nth-child(2) { width: 40%; }
 
 /* Narrow screens: each bet becomes a card */
 @media (max-width: 1120px) {
+  #pick-builder { grid-column: auto; }
   .cards { grid-template-columns: repeat(3, 1fr); }
   .bet-form { grid-template-columns: 1fr 1fr; }
   table, thead { display: block; }

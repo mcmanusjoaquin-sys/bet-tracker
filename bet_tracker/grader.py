@@ -44,7 +44,10 @@ DERIVATIVE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 NUMBER = re.compile(r"(?<![\w.+-])[+-]?\d+(?:\.\d+)?(?![\w.+])")
-DIRECTION = re.compile(r"(?<![\w'/])(over|under|o|u)(?=[\s\d]|$)", re.IGNORECASE)
+# A lone letter needs a number after it, as in "u44.5", unlike in "Seattle U -7.5".
+DIRECTION = re.compile(
+    r"(?<![\w'/])((?:over|under)(?=[\s\d]|$)|[ou](?=\s*\d))", re.IGNORECASE
+)
 MONEYLINE = re.compile(r"(?<!\w)(?:ml|money\s?line)(?!\w)", re.IGNORECASE)
 PICK_EM = re.compile(r"(?<!\w)(?:pk|pick\s?'?em)(?!\w)", re.IGNORECASE)
 FILLER = re.compile(

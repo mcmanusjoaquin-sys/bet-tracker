@@ -112,8 +112,9 @@ if (refresh && pills.length) {
 const OTHER = "__other__";
 const panel = document.querySelector(".add-bet");
 if (panel) {
-  setUpGamePicker(panel);
   setUpLineFill(panel);
+  setUpPickBuilder(panel); // After the line fill, whose changes it builds on
+  setUpGamePicker(panel); // Last, as it tells the builder about the event
 }
 
 function setUpGamePicker(panel) {
@@ -153,6 +154,7 @@ function setUpGamePicker(panel) {
       button.setAttribute("aria-pressed", button === chosen);
     }
     showOdds(chosen);
+    panel.dispatchEvent(new CustomEvent("matchup", { detail: { total: chosen?.dataset.total } }));
     games.hidden = buttons.every((button) => button.hidden);
   }
 
@@ -174,6 +176,7 @@ function setUpGamePicker(panel) {
     if (game.odds) {
       button.dataset.odds = game.odds.text;
       button.dataset.provider = game.odds.provider;
+      if (game.odds.total) button.dataset.total = game.odds.total;
     }
     button.title = `${game.matchup} (${game.away}, ${game.home})`;
     const status = document.createElement("span");
@@ -184,7 +187,9 @@ function setUpGamePicker(panel) {
       clicked = button;
       filled = eventName.value = game.matchup;
       filterGames();
-      field("pick").focus();
+      const type = field("bet_type");
+      const next = [...panel.querySelectorAll("#pick-builder button[aria-pressed], #pick")];
+      (type.value ? next.find((control) => control.offsetParent) : type).focus();
     });
     return button;
   }
@@ -195,7 +200,7 @@ function setUpGamePicker(panel) {
     if (!panel.open || query === shown) return;
     shown = query;
     list.replaceChildren();
-    games.hidden = true;
+    filterGames();
     if (!query) return;
     let found = [];
     try {
@@ -220,6 +225,7 @@ function setUpGamePicker(panel) {
     // An event filled in for the previous league no longer applies.
     if (filled && eventName.value === filled) eventName.value = "";
     filled = "";
+    filterGames();
     loadGames();
   }
 
@@ -238,6 +244,7 @@ function setUpGamePicker(panel) {
   eventName.addEventListener("input", filterGames);
   panel.addEventListener("toggle", loadGames);
   showLeagues();
+  filterGames();
   loadGames();
 }
 
@@ -246,6 +253,7 @@ function lineFromPick(pick) {
   const text = pick.replace(/[−–]/g, "-").replace(/(\d)?\s?½/g, (_, digit) => `${digit ?? "0"}.5`);
   const total = text.match(/\b(?:over|under|o|u)\s*(\d+(?:\.\d+)?)/i);
   if (total) return total[1];
+  if (/(?:^|\s)(?:pk|pick\s?'?em)(?=\s|$)/i.test(text)) return "PK";
   // Signed numbers of 100 or more are odds, not lines.
   for (const [, number] of text.matchAll(/(?:^|[\s(])([+-]\d*\.?\d+)(?![\d-])/g)) {
     if (Math.abs(number) < 100) return number;
@@ -262,10 +270,12 @@ function setUpLineFill(panel) {
   const type = field("bet_type");
   const examples = line.placeholder;
   const detected = () => (type.value === "moneyline" ? "" : lineFromPick(pick.value));
-  let custom = line.value !== "" && line.value !== detected();
+  const automatic = ["", detected(), type.value === "moneyline" ? "ML" : ""];
+  // On the element, so that the pick builder can reset it
+  line.dataset.custom = automatic.includes(line.value) ? "" : "true";
 
   function fill() {
-    if (!custom) line.value = detected();
+    if (!line.dataset.custom) line.value = detected();
   }
   pick.addEventListener("input", fill);
   type.addEventListener("change", () => {
@@ -274,7 +284,233 @@ function setUpLineFill(panel) {
   });
   // Clearing the line hands it back to auto-fill the next time the pick changes.
   line.addEventListener("input", () => {
-    custom = line.value !== "";
+    line.dataset.custom = line.value && "true";
   });
   if (type.value === "moneyline") line.placeholder = "ML";
+}
+
+// Return the two team names in an event such as "Commanders @ Vikings", or null. This
+// splits events as the server does, and drops details such as "#5 " and "(Game 2)".
+function teamsFromEvent(event) {
+  for (const separator of [/\s*@\s*|\s+(?:vs?\.?|versus|at)\s+/i, /\s+[-–—]\s+|\s*\/\s*/]) {
+    const sides = event.trim().split(separator);
+    if (sides.length !== 2 || !sides.every(Boolean)) continue;
+    const teams = sides.map((side) =>
+      side
+        .replace(/\s*(?:\([^)]*\d[^)]*\)|[,:].*|\s[-–—]\s.*)$/, "")
+        .replace(/^(?:#|no\.?\s*)?\d+\s+/i, "")
+        .trim(),
+    );
+    const differ = teams[0].toLowerCase() !== teams[1].toLowerCase();
+    return teams.every(Boolean) && differ ? teams : null;
+  }
+  return null;
+}
+
+// Add form: build the pick and line with buttons. Both stay the fields that are
+// submitted, and are shown instead whenever the buttons can't express the bet.
+function setUpPickBuilder(panel) {
+  const field = (name) => panel.querySelector(`[name="${name}"]`);
+  const pick = field("pick");
+  const line = field("line");
+  const type = field("bet_type");
+  const eventName = field("event");
+  const builder = document.getElementById("pick-builder");
+  const number = document.getElementById("builder-number");
+  const status = document.getElementById("builder-status");
+  const show = document.getElementById("builder-show");
+  const part = (name) => builder.querySelector(`[data-part="${name}"]`);
+  const PARTS = {
+    total: ["side", "number"],
+    moneyline: ["team"],
+    spread: ["team", "sign", "number"],
+  };
+  const EMPTY = { side: "", team: "", sign: "", number: "" };
+
+  let choice = { ...EMPTY };
+  let teams = null;
+  let manual = false; // The user asked to type
+  let built = null; // The pick last written here, or null once edited by hand
+  let referenceTotal = "";
+
+  const parts = () => PARTS[type.value] ?? [];
+  const available = () => parts().length > 0 && (type.value === "total" || teams !== null);
+
+  // Return the number as it's saved, such as "6.5" for "6.50", or "" if it isn't valid.
+  function cleanNumber() {
+    const text = choice.number.trim().replace(/^(\d*)\s?½$/, (_, whole) => `${whole || 0}.5`);
+    if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text)) return "";
+    const value = Number(text);
+    const valid = type.value === "total" ? value > 0 && value < 1000 : value < 100;
+    return valid ? String(value) : "";
+  }
+
+  // Return the pick, the line, and what's still missing, if anything.
+  function build() {
+    const { side, team, sign } = choice;
+    const amount = cleanNumber();
+    if (type.value === "moneyline") {
+      return team
+        ? { pick: `${team} ML`, line: "ML" }
+        : { pick: "", line: "", missing: "team", message: "Choose a team" };
+    }
+    const isTotal = type.value === "total";
+    const value = isTotal ? amount : amount === "0" ? "PK" : amount && sign && sign + amount;
+    const result = { pick: `${isTotal ? side : team} ${value}`.trim(), line: value };
+    if (isTotal ? !side : !team) {
+      result.pick = "";
+      result.missing = isTotal ? "side" : "team";
+      result.message = isTotal ? "Choose Over or Under" : "Choose a team";
+    } else if (!amount) {
+      result.missing = "number";
+      result.message = choice.number.trim()
+        ? `Enter a number, such as ${isTotal ? 41.5 : 6.5}`
+        : isTotal ? "Enter the total" : "Enter the spread, or 0 for a pick’em";
+    } else if (!value) {
+      result.missing = "sign";
+      result.message = "Choose − or +";
+    }
+    return result;
+  }
+
+  // Return the choices that make up the current pick and line, or null if none do.
+  function read() {
+    const text = pick.value.trim();
+    const lineText = line.value.trim();
+    if (type.value === "total") {
+      const match = text.match(/^(?:(o|u|over|under)\s*(\d+(?:\.\d+)?)?)?$/i);
+      if (!match || !/^(?:\d+(?:\.\d+)?)?$/.test(lineText)) return null;
+      const [, side, amount] = match;
+      if (amount && lineText && Number(amount) !== Number(lineText)) return null;
+      const name = side && (/^o/i.test(side) ? "Over" : "Under");
+      return { ...EMPTY, side: name ?? "", number: amount ?? lineText };
+    }
+    const lower = text.toLowerCase();
+    const named = teams.filter((name) => `${lower} `.startsWith(`${name.toLowerCase()} `));
+    // The longer name wins, as in "Miami" and "Miami (OH)".
+    const team = named.sort((a, b) => b.length - a.length)[0] ?? "";
+    const rest = text.slice(team.length).trim();
+    if (type.value === "moneyline") {
+      return /^(?:ml|moneyline)?$/i.test(rest) && /^(?:ml)?$/i.test(lineText) ? { ...EMPTY, team } : null;
+    }
+    const spread = /^(?:pk|([+-]?)(\d+(?:\.\d+)?))?$/i;
+    const [ours, saved] = [rest.match(spread), lineText.match(spread)];
+    if (!ours || !saved) return null;
+    const value = ([whole, sign, amount]) => whole && (Number(amount ?? 0) ? `${sign}${Number(amount)}` : "PK");
+    if (rest && lineText && value(ours) !== value(saved)) return null;
+    const [whole, sign, amount] = rest ? ours : saved;
+    if (Number(amount) && !sign) return null; // Which side is unclear
+    return { ...EMPTY, team, sign: sign ?? "", number: whole ? amount ?? "0" : "" };
+  }
+
+  function write() {
+    const result = build();
+    pick.value = built = result.pick;
+    line.value = result.line;
+    line.dataset.custom = "";
+    status.textContent = result.message ?? `Pick: ${result.pick}`;
+    status.className = "hint";
+  }
+
+  function update() {
+    let usable = available() && !manual;
+    if (usable && pick.value !== built) {
+      // Typed by hand, or sent back by the server with an error
+      const found = read();
+      if (found) choice = found;
+      else usable = false;
+    }
+    if (usable) write();
+    const returnFocus = !usable && builder.contains(document.activeElement);
+    builder.hidden = !usable;
+    pick.closest(".field").hidden = line.closest(".field").hidden = usable;
+    show.hidden = usable || !available();
+    if (returnFocus) pick.focus();
+
+    for (const name of ["side", "team", "sign"]) {
+      part(name).hidden = !parts().includes(name);
+    }
+    number.hidden = !parts().includes("number");
+    [...part("team").children].forEach((button, index) => {
+      button.value = button.textContent = teams?.[index] ?? "";
+    });
+    for (const button of builder.querySelectorAll(".segmented button")) {
+      const name = button.parentElement.dataset.part;
+      button.setAttribute("aria-pressed", button.value !== "" && choice[name] === button.value);
+      button.disabled = name === "sign" && cleanNumber() === "0"; // A pick'em has no side
+    }
+    if (number.value !== choice.number) number.value = choice.number;
+    number.placeholder = type.value === "total" ? referenceTotal || "41.5" : "6.5";
+    number.setAttribute("aria-label", type.value === "total" ? "Total" : "Spread");
+  }
+
+  builder.addEventListener("click", (event) => {
+    const button = event.target.closest(".segmented button");
+    if (!button) return;
+    choice[button.parentElement.dataset.part] = button.value;
+    update();
+  });
+  number.addEventListener("input", () => {
+    choice.number = number.value;
+    const signed = number.value.trim().match(/^([+\-−–])(.*)$/);
+    if (signed && type.value === "spread") {
+      choice.sign = signed[1] === "+" ? "+" : "-"; // Typing "-6.5" presses the button too
+      choice.number = signed[2];
+    }
+    update();
+  });
+  document.getElementById("builder-hide").addEventListener("click", () => {
+    manual = true;
+    update();
+    pick.focus();
+  });
+  show.addEventListener("click", () => {
+    manual = false;
+    if (!read()) {
+      choice = { ...EMPTY };
+      built = pick.value; // Start again, as the buttons can't express what was typed
+    }
+    update();
+    builder.querySelector(".segmented:not([hidden]) button").focus();
+  });
+  for (const input of [pick, line]) {
+    input.addEventListener("input", () => {
+      built = null;
+    });
+  }
+  type.addEventListener("change", () => {
+    manual = false;
+    const found = available() ? read() : null;
+    if (found) {
+      choice = found;
+    } else if (parts().length && pick.value === built) {
+      // Start again, but keep the team between a moneyline and a spread.
+      choice = { ...EMPTY, team: teams ? choice.team : "" };
+      write();
+    }
+    update();
+  });
+  panel.addEventListener("matchup", (event) => {
+    referenceTotal = event.detail.total ?? "";
+    const found = teamsFromEvent(eventName.value);
+    if (String(found).toLowerCase() !== String(teams).toLowerCase()) {
+      // A team chosen for another game no longer applies.
+      const stale = choice.team !== "" && pick.value === built;
+      choice.team = "";
+      if (stale && parts().includes("team")) write();
+    }
+    teams = found;
+    update();
+  });
+  // Point out what's missing before the page reloads. The server checks everything else.
+  builder.closest("form").addEventListener("submit", (event) => {
+    if (builder.hidden) return;
+    const { missing, message } = build();
+    if (!missing) return;
+    event.preventDefault();
+    status.textContent = `${message}.`;
+    status.className = "error";
+    (missing === "number" ? number : part(missing).querySelector("button")).focus();
+  });
+  update();
 }

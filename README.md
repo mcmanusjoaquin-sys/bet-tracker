@@ -49,6 +49,10 @@ the same `bets.db` as the CLI, so you can switch between them freely.
   a date, which defaults to today. Choose a sport and league to see that day's games, then click one to
   fill in the event. Pick Other to type any sport or league, and type any event you like. Sportsbooks
   you've used before are suggested, most used first.
+  - **Pick buttons** appear when the bet type is total, moneyline, or spread: choose Over or Under, or one of
+    the event's two teams, and enter the number (0 for a pick'em). Moneylines and spreads need an event that
+    names both teams, such as `Commanders @ Vikings`. Type manually switches back to the plain pick and line.
+    The number box may show the reference total as a grey example, which isn't saved unless you type it.
   - **Line** fills itself in from a number in the pick, such as `Bengals -6.5` or `Over 44.5`, until you
     type your own.
   - **Bet type** is optional: spread, moneyline, total, player prop, or other. A moneyline with no line is
