@@ -19,6 +19,7 @@ python -m bet_tracker add    # prompts for each field and saves the bet
 python -m bet_tracker add --bet-type moneyline   # optional type; the line defaults to ML
 python -m bet_tracker list   # prints active bets, oldest first
 python -m bet_tracker settle 1 won --closing-odds -160
+python -m bet_tracker fetch-closing-odds --dry-run   # preview missing closing odds; omit --dry-run to save
 python -m bet_tracker auto-settle --dry-run   # preview grades for finished games; omit --dry-run to save
 python -m bet_tracker edit 1     # prompts for each field, keeping current values by default
 python -m bet_tracker delete 1   # asks for confirmation first
@@ -74,9 +75,10 @@ when all of these are true:
 - **Date** is the day of the game, not the day you placed the bet.
 - **Event** names both teams, such as `Celtics vs Knicks` or `NYK @ BOS`.
 
-Events filled in from the add form's game list always match. Scores load after the page and are remembered for a minute; press Refresh scores to check again. If nothing
-matches, more than one game could match, or you're offline, no score is shown. Only the league and date are
-sent to ESPN, never your bets. These endpoints are unofficial, so ESPN could change them. Scores
+Events filled in from the add form's game list always match. Scores load after the page and are remembered for a minute; press
+Refresh scores to fetch them again now (at most every 5 seconds). If nothing
+matches, more than one game could match, or you're offline, no score is shown. Only the league with a date or a
+game's ID is sent to ESPN, never your bets. These endpoints are unofficial, so ESPN could change them. Scores
 never settle a bet on their own.
 
 ### Settling bets
@@ -90,8 +92,8 @@ flag off keeps any closing odds already saved.
 Pending bets on finished games can be graded from ESPN's final score, but only when you ask:
 
 - **Dashboard:** a graded bet shows a button such as Confirm Won; hover over it for the reason. Auto-settle
-  finished settles every bet in view that has one. To save closing odds, enter them and settle the bet
-  yourself as usual.
+  finished settles every bet in view that has one. To use your own closing odds, enter them and settle
+  the bet yourself as usual.
 - **Command line:** `auto-settle --dry-run` shows what would be settled, and `auto-settle` does it. Both list
   the skipped bets with the reason. Archived bets are left out.
 
@@ -101,6 +103,22 @@ props, team totals, partial games, parlays, doubleheaders, shortened baseball ga
 skipped for you to settle. Overtime counts.
 
 Bets are matched to games by date, so check the date when teams play each other on consecutive days.
+
+### Automatic closing odds
+
+Once a game has started, its closing odds are looked up on ESPN (DraftKings', or another sportsbook's if
+DraftKings isn't listed) so that CLV fills itself in:
+
+- **Dashboard:** a pending bet's empty Closing field is filled in, with a dashed border until you save or
+  confirm the bet. Odds you typed or saved are never replaced.
+- **Settling:** Confirm, Auto-settle finished, and `auto-settle` save the closing odds with the result. The
+  `settle` command doesn't look them up.
+- **Earlier bets:** `fetch-closing-odds` fills in missing closing odds, including for settled bets. Add
+  `--dry-run` to preview them. Archived bets are left out.
+
+The same bets are covered as for grading. A spread or total only gets closing odds if it closed at the line
+you bet: otherwise the odds can't be compared, so the dashboard shows a note such as `Closed -7.5 (-110)` and
+nothing is saved. Clear the field on bets you placed during a game, as closing odds are from before it began.
 
 ### Editing and deleting bets
 

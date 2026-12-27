@@ -3,6 +3,7 @@
 import secrets
 import sqlite3
 from collections.abc import Iterable, Mapping
+from dataclasses import asdict
 from datetime import date, datetime
 
 from flask import (
@@ -18,7 +19,7 @@ from flask import (
 
 from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
-from bet_tracker.grader import auto_settle, suggestions
+from bet_tracker.grader import Closing, auto_settle, find_closing, suggestions
 from bet_tracker.live_scores import LEAGUES, LiveScores, supported_league
 from bet_tracker.models import (
     Bet,
@@ -300,13 +301,19 @@ def create_app(
         """Return scores by bet ID for the pending bets matching the filters.
 
         Finished games also have a suggested "grade" when the bet is clear. This
-        only suggests: nothing is settled until the user confirms it.
+        only suggests: nothing is settled until the user confirms it. Bets without
+        closing odds have "closing" if the game has started and they are known.
+        With refresh=1, scores are fetched again rather than taken from the cache.
         """
         bets = apply_filters(repository.list_all(), active_filters())
-        found = live_scores.find(bets)
+        refresh = request.args.get("refresh") == "1"
+        found = live_scores.find(bets, refresh=refresh)
         scores = live_scores.describe(bets, found)
         for bet_id, grade in suggestions(bets, found).items():
             scores[bet_id]["grade"] = {"result": grade.result, "reason": grade.reason}
+        for bet_id, closing in find_closing(bets, found, live_scores).items():
+            if isinstance(closing, Closing) and bet_id in scores:
+                scores[bet_id]["closing"] = asdict(closing)
         return {"scores": scores}
 
     @app.get("/api/games")
@@ -355,7 +362,14 @@ def create_app(
         else:
             outcome = auto_settle(repository, live_scores, [bet], expected=expected)
             for _, grade in outcome.settled:
-                flash(f"Settled bet #{bet_id}: {grade.result.value}. {grade.reason}.")
+                message = f"Settled bet #{bet_id}: {grade.result.value}. {grade.reason}."
+                if closing := outcome.closing.get(bet_id):
+                    message += (
+                        f" Saved {closing}."
+                        if closing.odds
+                        else f" {closing}, so no closing odds were saved."
+                    )
+                flash(message)
             for _, reason in outcome.skipped:
                 flash(f"Bet #{bet_id} was not settled: {reason}.")
         return redirect(url_for("index", **active_filters()), 303)
@@ -368,6 +382,8 @@ def create_app(
         settled, skipped = len(outcome.settled), len(outcome.skipped)
         message = f"Auto-settled {settled} {'bet' if settled == 1 else 'bets'}"
         message += f" ({outcome.results()})" if settled else ""
+        if count := outcome.closing_count():
+            message += f", {count} with closing odds from ESPN"
         message += f". Skipped {skipped}"
         message += f" ({outcome.reasons()})" if skipped else ""
         flash(f"{message}.")

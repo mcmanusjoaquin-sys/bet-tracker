@@ -192,6 +192,8 @@ th:nth-child(2) { width: 40%; }
 .line { max-width: 120px; margin-left: auto; overflow-wrap: anywhere; white-space: normal; }
 .book { max-width: 130px; overflow-wrap: break-word; }
 .odds { width: 72px; min-height: 32px; padding: 4px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+.odds.suggested { border-style: dashed; color: var(--muted); }
+.closing-note { max-width: 72px; white-space: normal; margin-left: auto; font-size: 12px; line-height: 1.3; }
 .archived td { color: var(--muted); }
 .row-error { padding: 0 16px 10px; }
 .row-error p { margin: 0; }

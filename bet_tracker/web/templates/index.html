@@ -66,7 +66,7 @@
       <noscript><button>Apply</button></noscript>
       {% if filters %}<a href="{{ url_for('index') }}">Clear</a>{% endif %}
       <button type="button" id="refresh-scores" data-url="{{ url_for('live_scores_api', **filters) }}"
-        title="Scores update at most once a minute" hidden>Refresh scores</button>
+        title="Get the latest scores from ESPN" hidden>Refresh scores</button>
       <a class="button" href="{{ url_for('export_csv', **filters) }}">Export CSV</a>
     </form>
   </div>
@@ -97,7 +97,7 @@
         <td rowspan="2" class="num" data-label="Odds / line">{{ "%+d"|format(bet.american_odds) }}<span class="sub line">{{ bet.line }}</span></td>
         <td rowspan="2" class="num" data-label="Closing"><input form="{{ form_id }}" name="closing_odds" value="{{ closing }}" class="odds"
           autocomplete="off" aria-label="Closing odds for bet {{ bet.id }}"
-          {%- if error %} aria-invalid="true" aria-describedby="{{ form_id }}-error"{% endif %}></td>
+          {%- if error %} aria-invalid="true" aria-describedby="{{ form_id }}-error"{% endif %}><span class="sub closing-note" hidden></span></td>
         <td rowspan="2" class="num" data-label="Stake">${{ "{:,.2f}".format(bet.stake) }}</td>
         <td rowspan="2" data-label="Result"><select form="{{ form_id }}" name="result" class="pill result" autocomplete="off"
           aria-label="Result for bet {{ bet.id }}">

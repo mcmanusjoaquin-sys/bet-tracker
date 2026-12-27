@@ -1,4 +1,4 @@
-"""Suggests results for full-game bets from final scores.
+"""Suggests results and closing odds for full-game bets.
 
 Grading is deliberately strict. A pick must consist of nothing but a recognized
 form, such as "Over 44.5", "Bengals -6.5", or "Bengals ML", and must agree with the
@@ -8,12 +8,13 @@ bet's line and type. Anything else is left for the user to settle.
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from bet_tracker.live_scores import (
     LEAGUES,
     TEAM_ALIASES,
+    ClosingOdds,
     Found,
     Game,
     LiveScores,
@@ -73,14 +74,7 @@ def grade(bet: Bet, game: Game) -> Grade:
     """Return the suggested result, or raise CannotGrade with the reason."""
     if bet.result != Result.PENDING:
         raise CannotGrade("already settled")
-    if bet.bet_type in (BetType.PLAYER_PROP, BetType.OTHER):
-        raise CannotGrade(f"{bet.bet_type.label.lower()} bets aren't graded")
-    if any(DERIVATIVE.search(text) for text in (bet.pick, bet.line, bet.event)):
-        raise CannotGrade("not a full-game bet")
-    league = league_key(bet)
-    college = league is None or LEAGUES[league].college
-    if find_game(bet.event, [game], college) is None:
-        raise CannotGrade("event doesn't match the game")
+    league, college = check_bet(bet, game)
     if game.state in ("live", "scheduled"):
         raise CannotGrade("game not finished")
     if game.state != "final":
@@ -99,6 +93,19 @@ def grade(bet: Bet, game: Game) -> Grade:
         own, other = (home, away) if market.team == game.home else (away, home)
         result, detail = grade_side(market, own, other)
     return Grade(result, f"Final {score_text(game)} · {detail}")
+
+
+def check_bet(bet: Bet, game: Game) -> tuple[str | None, bool]:
+    """Return the bet's league and whether it's college, if it's on the full game."""
+    if bet.bet_type in (BetType.PLAYER_PROP, BetType.OTHER):
+        raise CannotGrade(f"{bet.bet_type.label.lower()} bets aren't graded")
+    if any(DERIVATIVE.search(text) for text in (bet.pick, bet.line, bet.event)):
+        raise CannotGrade("not a full-game bet")
+    league = league_key(bet)
+    college = league is None or LEAGUES[league].college
+    if find_game(bet.event, [game], college) is None:
+        raise CannotGrade("event doesn't match the game")
+    return league, college
 
 
 def read_score(team: Team) -> int:
@@ -257,14 +264,136 @@ def grade_side(market: Market, own: int, other: int) -> tuple[Result, str]:
     return result, f"{name} {line}: {own + market.line} {sign} {other}"
 
 
+# --- Closing odds ---
+
+
+@dataclass(frozen=True)
+class Closing:
+    """A bet's closing odds, or a note of what the line closed at if it moved.
+
+    Odds on a different line can't be compared with the bet's, so they are never
+    given as its closing odds.
+    """
+
+    provider: str
+    odds: int | None = None
+    note: str | None = None  # E.g. "Closed -7.5 (-110)"
+
+    def __str__(self) -> str:
+        return self.note or f"closing odds {self.odds:+d}"
+
+
+def closing_market(bet: Bet, found: Found) -> Market:
+    """Return what the bet is on, or raise CannotGrade if it can't have closing odds."""
+    game = require_game(found)
+    if bet.bet_type in (BetType.PLAYER_PROP, BetType.OTHER):
+        raise CannotGrade(f"not available for {bet.bet_type.label.lower()} bets")
+    _, college = check_bet(bet, game)
+    if game.state == "scheduled":
+        raise CannotGrade("game hasn't started")
+    if game.state not in ("live", "final"):
+        raise CannotGrade("game postponed or canceled")
+    return read_market(bet, game, college)
+
+
+def match_closing(market: Market, game: Game, closing: ClosingOdds | None) -> Closing:
+    """Return the closing odds for the bet's side, or raise CannotGrade."""
+    if closing is None:
+        raise CannotGrade("closing odds unavailable")
+    home = market.team == game.home
+    if market.kind == BetType.MONEYLINE:
+        line = None
+        odds = closing.home_moneyline if home else closing.away_moneyline
+    elif market.kind == BetType.SPREAD:
+        line = closing.home_spread if home else closing.away_spread
+        odds = closing.home_spread_odds if home else closing.away_spread_odds
+    else:
+        line = closing.total
+        odds = closing.over_odds if market.over else closing.under_odds
+    if market.kind != BetType.MONEYLINE:
+        if line is None:
+            raise CannotGrade("closing odds unavailable")
+        if abs(line - float(market.line)) > 1e-6:
+            text = f"{line:g}"
+            if market.kind == BetType.SPREAD:
+                text = f"{line:+g}" if line else "PK"
+            price = f" ({odds:+d})" if odds else ""
+            return Closing(closing.provider, note=f"Closed {text}{price}")
+    if odds is None:
+        raise CannotGrade("closing odds unavailable")
+    return Closing(closing.provider, odds)
+
+
+def find_closing(
+    bets: Iterable[Bet], found: dict[int, Found], live_scores: LiveScores
+) -> dict[int, Closing | str]:
+    """Look up closing odds for the bets without any, or the reason there are none."""
+    results: dict[int, Closing | str] = {}
+    markets = {}
+    for bet in bets:
+        if bet.closing_odds is not None or bet.id not in found:
+            continue
+        try:
+            market = closing_market(bet, found[bet.id])
+        except CannotGrade as exc:
+            results[bet.id] = str(exc)
+        else:
+            markets[bet.id] = (market, league_key(bet), found[bet.id].game)
+    odds = live_scores.closing_odds((league, game) for _, league, game in markets.values())
+    for bet_id, (market, _, game) in markets.items():
+        try:
+            results[bet_id] = match_closing(market, game, odds[game])
+        except CannotGrade as exc:
+            results[bet_id] = str(exc)
+    return results
+
+
+@dataclass(frozen=True)
+class Backfill:
+    updated: list[tuple[Bet, Closing]]
+    skipped: list[tuple[Bet, str]]  # With the reason
+
+
+def fill_closing_odds(
+    repository: BetRepository,
+    live_scores: LiveScores,
+    bets: Iterable[Bet],
+    *,
+    dry_run: bool = False,
+) -> Backfill:
+    """Save closing odds for the bets, settled or not, that have none."""
+    bets = [bet for bet in bets if bet.closing_odds is None]
+    results = find_closing(bets, live_scores.find(bets, settled=True), live_scores)
+    outcome = Backfill([], [])
+    for bet in bets:
+        closing = results[bet.id]
+        if isinstance(closing, str):
+            outcome.skipped.append((bet, closing))
+        elif closing.odds is None:
+            outcome.skipped.append((bet, f"line moved: {closing.note}"))
+        elif not dry_run and (
+            # Fetching takes a moment, in which the bet may be edited.
+            repository.get(bet.id) != bet
+            or not repository.fill_closing_odds(bet.id, closing.odds)
+        ):
+            outcome.skipped.append((bet, "bet was changed meanwhile"))
+        else:
+            outcome.updated.append((bet, closing))
+    return outcome
+
+
 # --- Grading and settling several bets ---
+
+
+def require_game(found: Found) -> Game:
+    if found.game is None or found.problem:
+        raise CannotGrade(found.problem or "no matching game on the bet's date")
+    return found.game
 
 
 def grade_found(bet: Bet, found: Found) -> Grade:
     """Grade a bet from its looked-up game, or raise CannotGrade."""
-    if found.game is None or found.problem:
-        raise CannotGrade(found.problem or "no matching game on the bet's date")
-    return grade(bet, found.game)
+    return grade(bet, require_game(found))
 
 
 def suggestions(bets: Iterable[Bet], found: dict[int, Found]) -> dict[int, Grade]:
@@ -283,6 +412,11 @@ def suggestions(bets: Iterable[Bet], found: dict[int, Found]) -> dict[int, Grade
 class Outcome:
     settled: list[tuple[Bet, Grade]]
     skipped: list[tuple[Bet, str]]  # With the reason
+    closing: dict[int, Closing] = field(default_factory=dict)  # By settled bet's ID
+
+    def closing_count(self) -> int:
+        """Return how many settled bets got closing odds."""
+        return sum(closing.odds is not None for closing in self.closing.values())
 
     def results(self) -> str:
         """Return the settled results, e.g. "2 won, 1 lost"."""
@@ -305,24 +439,39 @@ def auto_settle(
 ) -> Outcome:
     """Settle the pending bets that can be graded, unless it's a dry run.
 
+    Closing odds are saved too for bets without any, if they can be found.
+
     Pass expected to settle only if the grade is still the one the user confirmed.
     """
     bets = [bet for bet in bets if bet.result == Result.PENDING]
     found = live_scores.find(bets)
     outcome = Outcome([], [])
+    grades = {}
+    reasons = {}
     for bet in bets:
         try:
             suggested = grade_found(bet, found[bet.id])
             if expected and suggested.result != expected:
                 raise CannotGrade("score has changed")
-            if not dry_run:
-                # Fetching scores takes a moment, in which the bet may be edited.
-                if repository.get(bet.id) != bet or not repository.settle_pending(
-                    bet.id, suggested.result
-                ):
-                    raise CannotGrade("bet was changed meanwhile")
+            grades[bet.id] = suggested
         except CannotGrade as exc:
-            outcome.skipped.append((bet, str(exc)))
-        else:
-            outcome.settled.append((bet, suggested))
+            reasons[bet.id] = str(exc)
+    closings = find_closing((b for b in bets if b.id in grades), found, live_scores)
+    for bet in bets:
+        if bet.id in grades:
+            closing = closings.get(bet.id)
+            closing = closing if isinstance(closing, Closing) else None
+            # Fetching takes a moment, in which the bet may be edited.
+            if dry_run or (
+                repository.get(bet.id) == bet
+                and repository.settle_pending(
+                    bet.id, grades[bet.id].result, closing.odds if closing else None
+                )
+            ):
+                outcome.settled.append((bet, grades[bet.id]))
+                if closing:
+                    outcome.closing[bet.id] = closing
+                continue
+            reasons[bet.id] = "bet was changed meanwhile"
+        outcome.skipped.append((bet, reasons[bet.id]))
     return outcome

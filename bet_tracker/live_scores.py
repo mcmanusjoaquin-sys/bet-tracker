@@ -1,10 +1,11 @@
-"""Best-effort games and live scores, from ESPN's public scoreboards.
+"""Best-effort games, live scores, and closing odds, from ESPN's public endpoints.
 
-Only a league and a date are ever sent to ESPN. Every failure (offline, slow, or
+Only a league with a date or a game's ID is ever sent to ESPN. Every failure (offline, slow, or
 unexpected data) means "no score" rather than an error.
 """
 
 import json
+import math
 import re
 import threading
 import time
@@ -17,11 +18,15 @@ from http.client import HTTPException
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from bet_tracker.models import Bet, Result
+from bet_tracker.models import MAX_ODDS, Bet, Result
 
 BASE_URL = "https://site.api.espn.com/apis/site/v2/sports"
+CORE_URL = "https://sports.core.api.espn.com/v2/sports"
 TIMEOUT_SECONDS = 4
 CACHE_SECONDS = 60
+REFRESH_SECONDS = 5  # The least time between fetches when asked to refresh
+CLOSING_CACHE_SECONDS = 24 * 60 * 60  # Closing odds of finished games don't change
+CLOSING_RETRY_SECONDS = 5 * 60  # For games in progress, or without closing odds yet
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,22 @@ class Odds:
 
 
 @dataclass(frozen=True)
+class ClosingOdds:
+    """A sportsbook's last odds before a game began; None where not offered."""
+
+    provider: str
+    home_moneyline: int | None = None
+    away_moneyline: int | None = None
+    home_spread: float | None = None
+    away_spread: float | None = None
+    home_spread_odds: int | None = None
+    away_spread_odds: int | None = None
+    total: float | None = None
+    over_odds: int | None = None
+    under_odds: int | None = None
+
+
+@dataclass(frozen=True)
 class Game:
     home: Team
     away: Team
@@ -104,6 +125,8 @@ class Game:
     detail: str  # E.g. "Q3 4:12", "Final/OT", or "Postponed"
     neutral: bool = False  # Played at a neutral site
     odds: Odds | None = None  # Only for games that haven't started
+    event_id: str = ""  # ESPN's IDs, blank if missing
+    competition_id: str = ""
 
 
 # --- Reading ESPN's data ---
@@ -116,6 +139,17 @@ def fetch_scoreboard(league: str, day: date) -> dict:
     if info.group:
         query["groups"] = info.group
     url = f"{BASE_URL}/{info.path}/scoreboard?{urlencode(query)}"
+    with urlopen(url, timeout=TIMEOUT_SECONDS) as response:
+        return json.load(response)
+
+
+def fetch_closing_odds(league: str, event_id: str, competition_id: str) -> dict:
+    """Request a game's odds from every sportsbook ESPN lists."""
+    sport, _, name = LEAGUES[league].path.partition("/")
+    url = (
+        f"{CORE_URL}/{sport}/leagues/{name}/events/{event_id}"
+        f"/competitions/{competition_id}/odds"
+    )
     with urlopen(url, timeout=TIMEOUT_SECONDS) as response:
         return json.load(response)
 
@@ -180,6 +214,83 @@ def parse_odds(entries: object, away: Team, home: Team) -> Odds | None:
     return None
 
 
+def parse_price(value: object) -> int | None:
+    """Return American odds, given as a value or as {"american": value}."""
+    if isinstance(value, dict):
+        value = value.get("american", value.get("odds"))
+    if str(value).strip().upper() == "EVEN":
+        return 100
+    number = to_number(value)
+    if number is None or not 100 <= abs(number) <= MAX_ODDS or number % 1:
+        return None
+    return int(number)
+
+
+def parse_line(value: object) -> float | None:
+    """Return a spread or total, given as a value or as {"american": value}."""
+    if isinstance(value, dict):
+        value = value.get("american", value.get("line"))
+    text = str(value).strip().casefold()
+    if text in ("pk", "pick", "even"):
+        return 0.0
+    number = to_number(re.sub(r"^[ou](?=\d)", "", text))  # Totals may be "o45.5"
+    return number if number is not None and math.isfinite(number) else None
+
+
+def parse_closing_total(entry: dict) -> dict[str, float | int | None]:
+    """Return the total with its odds, always taken from the same place."""
+    close = entry.get("close")
+    over, under = (dig(entry, "total", side, "close") for side in ("over", "under"))
+    for total, over_odds, under_odds in (
+        (dig(close, "total"), dig(close, "over"), dig(close, "under")),
+        (entry.get("overUnder"), entry.get("overOdds"), entry.get("underOdds")),
+        (dig(over, "line") or entry.get("overUnder"), over, under),
+    ):
+        line = parse_line(total)
+        prices = parse_price(over_odds), parse_price(under_odds)
+        if line and any(prices):
+            return {"total": line, "over_odds": prices[0], "under_odds": prices[1]}
+    return {}
+
+
+def parse_closing_odds(data: object) -> ClosingOdds | None:
+    """Return DraftKings' closing odds, or else the first sportsbook's that has any.
+
+    ESPN lists in-play odds as a separate "DraftKings - Live Odds", never used here.
+    """
+    items = dig(data, "items")
+    books = []
+    for entry in items if isinstance(items, list) else []:
+        name = str(dig(entry, "provider", "name") or "")
+        if name and "live" not in name.casefold():
+            books.append((name, entry))
+    books.sort(key=lambda book: book[0].casefold() != "draftkings")
+
+    for name, entry in books:
+        home, away = (dig(entry, f"{side}TeamOdds", "close") for side in ("home", "away"))
+        # Other sportsbooks' top-level odds may be from any time.
+        dated = any(isinstance(c, dict) for c in (home, away, entry.get("close")))
+        if name.casefold() != "draftkings" and not dated:
+            continue
+        values = {
+            "home_moneyline": parse_price(dig(home, "moneyLine")),
+            "away_moneyline": parse_price(dig(away, "moneyLine")),
+            **parse_closing_total(entry),
+        }
+        spreads = [parse_line(dig(side, "pointSpread")) for side in (home, away)]
+        # Each side's spread must mirror the other's, if both are listed.
+        if None in spreads or sum(spreads) == 0:
+            values |= {
+                "home_spread": spreads[0],
+                "away_spread": spreads[1],
+                "home_spread_odds": parse_price(dig(home, "spread")),
+                "away_spread_odds": parse_price(dig(away, "spread")),
+            }
+        if any(value is not None for value in values.values()):
+            return ClosingOdds(name, **values)
+    return None
+
+
 def parse_game(event: dict, league: str) -> Game:
     """Convert an ESPN event; raises if it lacks the expected fields."""
     competition = event["competitions"][0]
@@ -219,6 +330,8 @@ def parse_game(event: dict, league: str) -> Game:
         odds=parse_odds(competition.get("odds"), teams["away"], teams["home"])
         if state == "scheduled"
         else None,
+        event_id=str(event.get("id", "")),
+        competition_id=str(competition.get("id", "")),
     )
 
 
@@ -443,32 +556,77 @@ class LiveScores:
         self,
         fetch: Callable[[str, date], dict] = fetch_scoreboard,
         clock: Callable[[], float] = time.monotonic,
+        fetch_closing: Callable[[str, str, str], dict] = fetch_closing_odds,
     ) -> None:
         self._fetch = fetch
+        self._fetch_closing = fetch_closing
         self._clock = clock
         self._cache: dict[tuple[str, date], tuple[float, list[Game]]] = {}
+        self._closing: dict[tuple[str, str, str], tuple[float, ClosingOdds | None]] = {}
         self._lock = threading.Lock()  # Flask serves requests on several threads
 
     def games(self, league: str, day: date) -> list[Game]:
         """Return a day's games, or an empty list if they can't be fetched."""
         return self._load(league, day) or []
 
-    def _load(self, league: str, day: date) -> list[Game] | None:
-        """Return a day's games, or None if they can't be fetched."""
+    def _load(
+        self, league: str, day: date, refresh: bool = False
+    ) -> list[Game] | None:
+        """Return a day's games, or None if they can't be fetched.
+
+        To refresh is to fetch them again unless that was only just done.
+        """
         key = (league, day)
+        cached = None
         with self._lock:
-            expires, games = self._cache.get(key, (0.0, []))
-            if self._clock() < expires:
-                return games
+            if key in self._cache:
+                expires, games = self._cache[key]
+                left = expires - self._clock()
+                if left > (CACHE_SECONDS - REFRESH_SECONDS if refresh else 0):
+                    return games
+                cached = games if left > 0 else None
         try:
             games = parse_scoreboard(self._fetch(league, day), league)
         except (OSError, HTTPException, ValueError, KeyError, TypeError):
-            return None  # Not cached, so the next request tries again
+            return cached  # Failures aren't cached, so the next request tries again
         with self._lock:
             now = self._clock()
             self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
             self._cache[key] = (now + CACHE_SECONDS, games)
         return games
+
+    def closing_odds(
+        self, games: Iterable[tuple[str, Game]]
+    ) -> dict[Game, ClosingOdds | None]:
+        """Return the closing odds, if known, for games given with their league."""
+        games = list(dict.fromkeys(games))
+        if not games:
+            return {}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            odds = pool.map(lambda item: self._load_closing(*item), games)
+            return {game: found for (_, game), found in zip(games, odds)}
+
+    def _load_closing(self, league: str, game: Game) -> ClosingOdds | None:
+        key = (league, game.event_id, game.competition_id)
+        if game.state not in ("live", "final") or not (
+            re.fullmatch("[0-9]+", key[1]) and re.fullmatch("[0-9]+", key[2])
+        ):
+            return None
+        with self._lock:
+            expires, odds = self._closing.get(key, (0.0, None))
+            if key in self._closing and self._clock() < expires:
+                return odds
+        try:
+            odds = parse_closing_odds(self._fetch_closing(*key))
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            return None  # Not cached, so the next request tries again
+        settled = game.state == "final" and odds is not None
+        with self._lock:
+            now = self._clock()
+            self._closing = {k: v for k, v in self._closing.items() if v[0] > now}
+            lifetime = CLOSING_CACHE_SECONDS if settled else CLOSING_RETRY_SECONDS
+            self._closing[key] = (now + lifetime, odds)
+        return odds
 
     def suggestions(self, league: str, day: date) -> list[dict]:
         """Return a day's games to choose from: live, then upcoming, then finished.
@@ -510,12 +668,18 @@ class LiveScores:
             if bet.id in found and found[bet.id].game
         }
 
-    def find(self, bets: Iterable[Bet]) -> dict[int, Found]:
-        """Look up the game for every pending bet."""
+    def find(
+        self, bets: Iterable[Bet], *, refresh: bool = False, settled: bool = False
+    ) -> dict[int, Found]:
+        """Look up the game for every pending bet, and settled ones if asked.
+
+        Asking for settled bets also double-checks bets on games in progress, as
+        only pending bets are shown to the user before anything is saved.
+        """
         found = {}
         keys = {}
         for bet in bets:
-            if bet.result != Result.PENDING:
+            if bet.result != Result.PENDING and not settled:
                 continue
             if (league := league_key(bet)) is None:
                 found[bet.id] = Found(problem="league not supported")
@@ -524,8 +688,8 @@ class LiveScores:
             else:
                 keys[bet.id] = (bet, (league, bet.timestamp.date()))
 
-        boards = self._load_all(key for _, key in keys.values())
-        late = {}  # Bets logged after their finished game started
+        boards = self._load_all((key for _, key in keys.values()), refresh)
+        late = {}  # Bets logged after their game started
         for bet_id, (bet, (league, day)) in keys.items():
             if (games := boards[league, day]) is None:
                 found[bet_id] = Found(problem="scores unavailable")
@@ -538,7 +702,9 @@ class LiveScores:
                 problem = "no matching game on the bet's date"
             elif len(matches) > 1:
                 problem = "teams played more than once that day"
-            elif game.state == "final" and bet.timestamp > game.start:
+            elif bet.timestamp > game.start and (
+                game.state == "final" or (settled and game.state == "live")
+            ):
                 late[bet_id] = (league, day + timedelta(days=1))
             found[bet_id] = Found(game, problem)
 
@@ -557,11 +723,11 @@ class LiveScores:
         return found
 
     def _load_all(
-        self, keys: Iterable[tuple[str, date]]
+        self, keys: Iterable[tuple[str, date]], refresh: bool = False
     ) -> dict[tuple[str, date], list[Game] | None]:
         """Load several scoreboards at once."""
         keys = list(set(keys))
         if not keys:
             return {}
         with ThreadPoolExecutor(max_workers=8) as pool:
-            return dict(zip(keys, pool.map(lambda key: self._load(*key), keys)))
+            return dict(zip(keys, pool.map(lambda key: self._load(*key, refresh), keys)))

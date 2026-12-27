@@ -9,6 +9,10 @@ function isChanged(control) {
 document.addEventListener("input", (event) => {
   const row = event.target.closest(".bet");
   if (!row) return;
+  if (event.target.matches(".odds")) {
+    event.target.dataset.touched = "true"; // Never fill it in again
+    event.target.classList.remove("suggested");
+  }
   const changed = [...row.querySelectorAll(".odds, .result")].some(isChanged);
   row.querySelector(".save").classList.toggle("changed", changed);
   // Settling reloads the page, which would lose what was typed here.
@@ -45,15 +49,44 @@ function showGrade(form, grade) {
   return true;
 }
 
-async function loadScores() {
+// Fill in a blank closing field, or note where the line closed if it moved.
+function showClosing(row, closing) {
+  const input = row.querySelector(".odds");
+  const note = row.querySelector(".closing-note");
+  note.hidden = !closing?.note;
+  note.textContent = closing?.note ?? "";
+  note.title = closing?.note ? `${closing.provider} via ESPN. Not saved, as the line moved.` : "";
+  const suggested = input.classList.contains("suggested");
+  if (!closing?.odds || input.dataset.touched || (input.value && !suggested)) return;
+  // As the default value too, this doesn't count as an unsaved change by the user.
+  input.value = input.defaultValue = `${closing.odds > 0 ? "+" : ""}${closing.odds}`;
+  input.classList.add("suggested");
+  input.title = `${closing.provider} closing odds via ESPN. Saved when you save or confirm.`;
+}
+
+async function loadScores({ fresh = false } = {}) {
+  const label = refresh.textContent;
+  refresh.style.minWidth = `${refresh.offsetWidth}px`;
   refresh.disabled = true;
-  let scores = {};
+  refresh.textContent = "Refreshing…";
+  const url = new URL(refresh.dataset.url, location.href);
+  if (fresh) url.searchParams.set("refresh", "1");
+  // Keep the label up long enough to be seen.
+  const shown = new Promise((resolve) => setTimeout(resolve, fresh ? 500 : 0));
+  let scores = null;
   try {
-    const response = await fetch(refresh.dataset.url);
+    const response = await fetch(url);
     if (response.ok) scores = (await response.json()).scores;
   } catch {
-    // Offline or the server has stopped: show no scores.
+    // The server has stopped: leave the page as it is.
   }
+  await shown;
+  if (scores) showScores(scores);
+  refresh.textContent = label;
+  refresh.disabled = false;
+}
+
+function showScores(scores) {
   let graded = 0;
   for (const pill of pills) {
     const score = scores[pill.dataset.betId];
@@ -61,16 +94,17 @@ async function loadScores() {
     pill.className = `pill score ${score?.state ?? ""}`;
     pill.textContent = score?.text ?? "";
     pill.title = score?.title ?? "";
-    graded += showGrade(pill.closest(".bet").querySelector(".grade"), score?.grade);
+    const row = pill.closest(".bet");
+    graded += showGrade(row.querySelector(".grade"), score?.grade);
+    showClosing(row, score?.closing);
   }
   document.getElementById("auto-settle-count").textContent = graded;
   document.getElementById("auto-settle").hidden = !graded;
-  refresh.disabled = false;
 }
 
 if (refresh && pills.length) {
   refresh.hidden = false;
-  refresh.addEventListener("click", loadScores);
+  refresh.addEventListener("click", () => loadScores({ fresh: true }));
   loadScores();
 }
 

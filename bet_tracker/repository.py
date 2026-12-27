@@ -121,12 +121,31 @@ class BetRepository:
             )
         return self.get(bet_id)
 
-    def settle_pending(self, bet_id: int, result: Result) -> bool:
-        """Settle a bet only if it's still pending; return whether it was."""
+    def settle_pending(
+        self, bet_id: int, result: Result, closing_odds: int | None = None
+    ) -> bool:
+        """Settle a bet only if it's still pending; return whether it was.
+
+        The closing odds are only used if the bet has none.
+        """
         with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
-                "UPDATE bets SET result = ? WHERE id = ? AND result = ?",
-                (result.value, bet_id, Result.PENDING.value),
+                """
+                UPDATE bets
+                SET result = ?, closing_odds = COALESCE(closing_odds, ?)
+                WHERE id = ? AND result = ?
+                """,
+                (result.value, closing_odds, bet_id, Result.PENDING.value),
+            )
+        return cursor.rowcount == 1
+
+    def fill_closing_odds(self, bet_id: int, closing_odds: int) -> bool:
+        """Save closing odds only if the bet has none; return whether it did so."""
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE bets SET closing_odds = ?"
+                " WHERE id = ? AND closing_odds IS NULL",
+                (closing_odds, bet_id),
             )
         return cursor.rowcount == 1
 

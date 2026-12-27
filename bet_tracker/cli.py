@@ -11,6 +11,7 @@ import click
 from bet_tracker.csv_export import to_csv
 from bet_tracker.formatting import format_percent, format_profit
 from bet_tracker.grader import auto_settle as settle_finished
+from bet_tracker.grader import fill_closing_odds
 from bet_tracker.live_scores import LiveScores
 from bet_tracker.models import (
     Bet,
@@ -243,6 +244,7 @@ def auto_settle(dry_run: bool) -> None:
 
     Uses ESPN's final scores, and only for full-game totals, spreads, and
     moneylines that are completely clear. The rest are listed with the reason.
+    Closing odds are saved too, when known, for bets that have none.
     """
     with open_repository() as repository:
         bets = filter_bets(
@@ -254,7 +256,11 @@ def auto_settle(dry_run: bool) -> None:
         return
     verb = "Would settle" if dry_run else "Settled"
     for bet, grade in outcome.settled:
-        click.echo(f"{verb} #{bet.id} {grade.result.value}: {bet.pick} ({grade.reason})")
+        closing = outcome.closing.get(bet.id)
+        click.echo(
+            f"{verb} #{bet.id} {grade.result.value}: {bet.pick} ({grade.reason})"
+            + (f", {closing}" if closing else "")
+        )
     for bet, reason in outcome.skipped:
         click.echo(f"Skipped #{bet.id}: {bet.pick} ({reason})")
     count = len(outcome.settled)
@@ -263,6 +269,31 @@ def auto_settle(dry_run: bool) -> None:
         f"{verb} {count} {'bet' if count == 1 else 'bets'}{results},"
         f" skipped {len(outcome.skipped)}."
     )
+
+
+@cli.command(name="fetch-closing-odds")
+@click.option("--dry-run", is_flag=True, help="Show the odds without saving them.")
+def fetch_closing_odds(dry_run: bool) -> None:
+    """Fill in missing closing odds for active bets, settled ones included.
+
+    Uses the closing odds ESPN lists for games that have started. They are saved
+    only if the line closed where you bet it, and never replace odds already saved.
+    """
+    with open_repository() as repository:
+        bets = filter_bets(repository.list_all(), archived=False)
+        outcome = fill_closing_odds(repository, LiveScores(), bets, dry_run=dry_run)
+    verb = "Would update" if dry_run else "Updated"
+    for bet, closing in outcome.updated:
+        click.echo(f"{verb} #{bet.id}: {bet.pick}, {closing} ({closing.provider})")
+    for bet, reason in outcome.skipped:
+        click.echo(f"Skipped #{bet.id}: {bet.pick} ({reason})")
+    count = len(outcome.updated)
+    click.echo(
+        f"{verb} {count} {'bet' if count == 1 else 'bets'},"
+        f" skipped {len(outcome.skipped)}."
+    )
+    if already := sum(bet.closing_odds is not None for bet in bets):
+        click.echo(f"{already} already had closing odds.")
 
 
 @cli.command()
